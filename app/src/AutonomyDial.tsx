@@ -30,6 +30,9 @@ export const STOPS: { level: Autonomy; label: string; description: string }[] = 
 type Props = {
   level: Autonomy;
   onChange: (level: Autonomy) => void;
+  /** Whether the head agent runs commands and edits files without asking, here. */
+  trusted?: boolean;
+  onTrust?: (on: boolean) => void;
 };
 
 /** What each stop lets through, as a picture: a raised hand, an eye, a shield, a bolt. */
@@ -82,7 +85,7 @@ function StopIcon({ level }: { level: Autonomy }) {
  * Drag the knob, click a stop, or use the arrow keys. The engine enforces the level; this
  * only chooses it.
  */
-export default function AutonomyDial({ level, onChange }: Props) {
+export default function AutonomyDial({ level, onChange, trusted, onTrust }: Props) {
   const [open, setOpen] = useState(false);
   const [dragging, setDragging] = useState<number | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -212,6 +215,19 @@ export default function AutonomyDial({ level, onChange }: Props) {
             ))}
           </div>
           <p className="autonomy-desc">{current.description}</p>
+          {onTrust && (
+            // The dial is about workers' changes; this is about the head agent's own
+            // commands, which it otherwise puts to you one at a time.
+            <label className="toggle-row autonomy-trust">
+              <input type="checkbox" checked={!trusted} onChange={(event) => onTrust(!event.target.checked)} />
+              <span>
+                Ask before the head agent runs a command or edits a file
+                <span className="muted">
+                  {trusted ? "Off in this project: it goes ahead without asking." : "On: each one waits for Allow."}
+                </span>
+              </span>
+            </label>
+          )}
         </div>
       )}
     </div>

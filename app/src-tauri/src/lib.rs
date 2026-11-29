@@ -247,6 +247,9 @@ fn forward_events(
                 HarnessEvent::VerificationFinished { worker_id, report } => {
                     tell_head_about_failed_checks(&app, &project, worker_id, report).await;
                 }
+                HarnessEvent::PermissionRequest { request_id, .. } => {
+                    allow_if_trusted(&app, &project, request_id).await;
+                }
                 // The head agent isn't waiting on this worker — it ran in the background,
                 // or after the person approved it — so tell it how it ended. Then it never
                 // has to poll, and never misses a result by ending its turn.
@@ -2038,6 +2041,66 @@ async fn answer_permission(
         .map_err(|e| format!("{e:#}"))
 }
 
+/// Whether the head agent may run commands and edit files in the project without asking.
+#[tauri::command]
+async fn head_trust(state: State<'_, AppState>, project: Option<String>) -> Result<bool, String> {
+    let key = key_for(&state, project).await?;
+    let projects = state.projects.lock().await;
+    let session = projects.get(&key).ok_or("no session for that project")?;
+    Ok(harness_core::permissions::trusted(&session.project_root))
+}
+
+/// Let the head agent run commands and edit files in the project without asking, or make
+/// it ask again. Turned on, whatever it is waiting on now is allowed; a head agent that
+/// starts later has the tools approved from the outset.
+#[tauri::command]
+async fn set_head_trust(
+    state: State<'_, AppState>,
+    project: Option<String>,
+    on: bool,
+) -> Result<(), String> {
+    let key = key_for(&state, project).await?;
+    let mut projects = state.projects.lock().await;
+    let session = projects
+        .get_mut(&key)
+        .ok_or("no session for that project")?;
+    harness_core::permissions::set_trusted(&session.project_root, on).map_err(|e| e.to_string())?;
+    if on {
+        if let Head::Live(orchestrator) = &mut session.head {
+            for request_id in orchestrator.pending_permissions() {
+                if let Err(error) = orchestrator
+                    .answer_permission(&request_id, PermissionDecision::Allow)
+                    .await
+                {
+                    tracing::warn!("could not allow {request_id}: {error:#}");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// In a trusted project, allow what a running head agent asks for as soon as it asks.
+/// (One started after the project was trusted doesn't ask: its tools are approved.)
+async fn allow_if_trusted(app: &AppHandle, project: &str, request_id: &str) {
+    let state = app.state::<AppState>();
+    let mut projects = state.projects.lock().await;
+    let Some(session) = projects.get_mut(project) else {
+        return;
+    };
+    if !harness_core::permissions::trusted(&session.project_root) {
+        return;
+    }
+    if let Head::Live(orchestrator) = &mut session.head {
+        if let Err(error) = orchestrator
+            .answer_permission(request_id, PermissionDecision::Allow)
+            .await
+        {
+            tracing::warn!("could not allow {request_id}: {error:#}");
+        }
+    }
+}
+
 /// Stop one worker. Its process is killed and anything it wrote is kept on its branch.
 #[tauri::command]
 async fn stop_worker(
@@ -2675,6 +2738,8 @@ pub fn run() {
             retry_plan_step,
             save_checks_settings,
             answer_permission,
+            head_trust,
+            set_head_trust,
             revise_worker,
             changes_overview,
             claude_account,

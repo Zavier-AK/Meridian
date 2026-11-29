@@ -2005,3 +2005,8 @@ button.shot-lightbox-close {
 .background-sliders input[type="range"] { width: 100%; accent-color: var(--accent); }
 .background-colours { display: grid; gap: 10px; }
 
+
+/* The head agent's own permission switch, under the autonomy dial. */
+.autonomy-trust { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); align-items: flex-start; font-size: 13px; }
+.autonomy-trust > span { display: grid; gap: 2px; }
+.autonomy-trust .muted { font-size: 12px; }
