@@ -12,7 +12,6 @@ type Props = {
   onStopWorker: (id: string) => void;
   onDecide: (id: string, approve: boolean, text?: string) => void;
   collapsed: boolean;
-  onToggle: () => void;
   /** Which side of the panel is showing: the workers, or the changes they made. */
   mode: "workers" | "changes";
   onMode: (mode: "workers" | "changes") => void;
@@ -51,40 +50,12 @@ export default function WorkerRail({
   onStopWorker,
   onDecide,
   collapsed,
-  onToggle,
   mode,
   onMode,
   changes,
 }: Props) {
-  if (collapsed) {
-    // Folded to a strip that still says whether anything is running or waiting on you.
-    const running = workers.filter((w) => STOPPABLE.has(w.status)).length;
-    const waiting = workers.filter((w) => w.status === "awaiting_approval").length;
-    return (
-      <aside className="rail collapsed">
-        <button
-          className="rail-toggle"
-          onClick={onToggle}
-          title="Show workers"
-          aria-label="Show workers"
-          aria-expanded={false}
-        >
-          ‹
-        </button>
-        <span className="rail-vertical">Workers</span>
-        {running > 0 && (
-          <span className="rail-count running" title={`${running} running`}>
-            {running}
-          </span>
-        )}
-        {waiting > 0 && (
-          <span className="rail-count waiting" title={`${waiting} waiting for you`}>
-            {waiting}
-          </span>
-        )}
-      </aside>
-    );
-  }
+  // Folded, it takes no room at all: the title bar's toggle says what's running.
+  if (collapsed) return null;
 
   return (
     <aside className="rail">
@@ -107,15 +78,6 @@ export default function WorkerRail({
             Changes
           </button>
         </div>
-        <button
-          className="rail-toggle"
-          onClick={onToggle}
-          title="Hide workers"
-          aria-label="Hide workers"
-          aria-expanded
-        >
-          ›
-        </button>
       </div>
 
       {/* Only the body scrolls: the header, with its hide button, stays in view. */}
@@ -360,5 +322,32 @@ function ApprovalCard({
         )}
       </div>
     </div>
+  );
+}
+
+/**
+ * Opens and folds the side panel, from the title bar. Folded, it still says whether
+ * anything is running or waiting on you.
+ */
+export function RailToggle({ open, workers, onToggle }: { open: boolean; workers: Worker[]; onToggle: () => void }) {
+  const running = workers.filter((w) => STOPPABLE.has(w.status)).length;
+  const waiting = workers.filter((w) => w.status === "awaiting_approval").length;
+  const label = open ? "Hide workers" : "Show workers";
+  return (
+    <button
+      className={`rail-toggle-bar ${open ? "open" : ""}`}
+      onClick={onToggle}
+      title={`${label}${running ? ` · ${running} running` : ""}${waiting ? ` · ${waiting} waiting for you` : ""}`}
+      aria-label={label}
+      aria-expanded={open}
+    >
+      {!open && running > 0 && <span className="rail-count running">{running}</span>}
+      {!open && waiting > 0 && <span className="rail-count waiting">{waiting}</span>}
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <rect x="1.5" y="2.5" width="13" height="11" rx="2.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        <path d="M10 2.5v11" stroke="currentColor" strokeWidth="1.3" />
+        {open && <rect x="10" y="3" width="4" height="10" rx="1.5" fill="currentColor" opacity="0.35" />}
+      </svg>
+    </button>
   );
 }

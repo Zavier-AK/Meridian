@@ -26,6 +26,8 @@
   --well: color-mix(in srgb, color-mix(in srgb, var(--base), black 45%) 50%, transparent);
 
   --border: color-mix(in srgb, var(--accent) 16%, transparent);
+  /* The lines between the window's regions: there to separate, not to be seen. */
+  --hairline: color-mix(in srgb, var(--text) 7%, transparent);
   --border-strong: color-mix(in srgb, var(--accent) 30%, transparent);
 
   /* Text, set from the base's lightness by appSettings.ts when a base is chosen. */
@@ -173,10 +175,11 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
   -webkit-backdrop-filter: var(--blur);
   display: flex;
   align-items: center;
-  gap: 14px;
-  padding: 10px 22px 10px 92px; /* clears the macOS traffic lights */
-  min-height: 46px;
-  border-bottom: 1px solid var(--border);
+  gap: 12px;
+  padding: 0 12px 0 88px; /* clears the macOS traffic lights */
+  height: 42px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--hairline);
   background: var(--panel);
 }
 .title { font-weight: 650; display: inline-flex; align-items: center; gap: 7px; }
@@ -192,24 +195,29 @@ input:focus, textarea:focus, select:focus { outline: 2px solid var(--accent); ou
   transition: grid-template-columns 0.18s ease;
 }
 .panes.nav-expanded { --nav-w: 212px; }
-.panes.rail-collapsed { grid-template-columns: var(--nav-w) 1fr 40px; }
+.panes.rail-collapsed { grid-template-columns: var(--nav-w) 1fr 0; }
 /* No underlines anywhere: links read by colour, and text boxes don't squiggle. */
 a, a:hover, u, ins, abbr[title] { text-decoration: none; }
 .main-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+/* The tabs sit in the title bar, after the project's name. */
 .pane-tabs {
   display: flex;
-  gap: 4px;
-  padding: 7px 20px 6px;
-  min-height: 43px;
-  border-bottom: 1px solid var(--border);
-  background: var(--panel);
+  align-items: center;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.pane-tabs::-webkit-scrollbar { display: none; }
 .pane-tabs button {
   border: 0;
-  border-radius: 6px;
-  padding: 4px 14px;
+  border-radius: 7px;
+  padding: 3px 11px;
+  font-size: 13px;
   color: var(--muted);
   background: transparent;
+  white-space: nowrap;
 }
 .pane-tabs button.active { color: var(--text); background: var(--accent-soft); }
 .tab-panel { flex: 1; min-height: 0; }
@@ -363,7 +371,7 @@ a, a:hover, u, ins, abbr[title] { text-decoration: none; }
 .rail {
   backdrop-filter: var(--blur);
   -webkit-backdrop-filter: var(--blur);
-  border-left: 1px solid var(--border);
+  border-left: 1px solid var(--hairline);
   background: var(--panel);
   display: flex;
   flex-direction: column;
@@ -1295,6 +1303,17 @@ h1, h2 { letter-spacing: -0.01em; }
 .font-note { font-size: 11px; margin-top: 2px; }
 
 .titlebar-spacer { flex: 1; align-self: stretch; }
+/* With the tabs in the bar, they take the free space and the spacer gives way. */
+.pane-tabs + .titlebar-spacer, .pane-tabs ~ .titlebar-spacer { flex: 0 0 8px; }
+
+/* The side panel's switch, at the end of the title bar. */
+.rail-toggle-bar {
+  display: inline-flex; align-items: center; gap: 5px;
+  border: 0; border-radius: 7px; padding: 5px 7px;
+  background: transparent; color: var(--muted);
+}
+.rail-toggle-bar:hover:not(:disabled), .rail-toggle-bar.open { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
+.rail-toggle-bar .rail-count { min-width: 18px; height: 18px; font-size: 11px; }
 
 /* ---------- side panel: workers | changes ---------- */
 
@@ -1555,7 +1574,7 @@ button.change-row:disabled { opacity: 1; cursor: default; }
   padding: 12px 8px 10px;
   background: var(--panel);
   backdrop-filter: var(--blur);
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--hairline);
 }
 .rail-projects {
   list-style: none; margin: 0; padding: 0;
