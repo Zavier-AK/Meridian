@@ -935,7 +935,7 @@ A meter that says unknown is more useful than one that says 0%.
 - **Keep typing while it works.** Enter while the head agent is mid-turn queues the
   message above the box (remove any with ×). The queue goes as one message, in order, as
   soon as the turn ends.
-- **New conversation**, at the right of the Chat tab, starts the head agent afresh. A long
+- **New conversation** (the **+** at the end of the tabs, in the title bar) starts the head agent afresh. A long
   conversation costs context on every turn; this drops it from the head agent's memory,
   and a restart won't bring it back there. The chat keeps it, though: it stays above a
   divider, to scroll back to, after a restart too. Workers, reviews waiting and notes

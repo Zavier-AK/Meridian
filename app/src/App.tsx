@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import StartGate from "./StartGate";
 import HeadChat from "./HeadChat";
-import WorkerRail from "./WorkerRail";
+import WorkerRail, { RailToggle } from "./WorkerRail";
 import ChangesPanel from "./ChangesPanel";
 import FlowView from "./FlowView";
 import SignInPanel from "./SignInPanel";
@@ -1150,13 +1150,99 @@ export default function App() {
           double-clicked to zoom). Only elements marked themselves start a drag; the
           buttons in it stay buttons. */}
       <header className="titlebar" data-tauri-drag-region>
-        <span className="title" data-tauri-drag-region>
-          <MeridianMark size={18} />
-          Meridian
+        <span className="title" data-tauri-drag-region title={session.project_root}>
+          <MeridianMark size={16} />
+          <span className="titlebar-project">
+            {session.home ? "Home" : session.project_root.split("/").filter(Boolean).pop() ?? session.project_root}
+          </span>
         </span>
-        <span className="titlebar-project" data-tauri-drag-region title={session.project_root}>
-          {session.home ? "Home" : session.project_root.split("/").filter(Boolean).pop() ?? session.project_root}
-        </span>
+        {/* The pane's tabs live in the title bar: one band across the top, not two. */}
+        {view === "session" && (
+        <nav className="pane-tabs" role="tablist" aria-label="Main pane">
+          <button
+            role="tab"
+            aria-selected={activePane === "chat"}
+            className={activePane === "chat" ? "active" : ""}
+            onClick={() => setActivePane("chat")}
+          >
+            Chat
+          </button>
+          <button
+            role="tab"
+            aria-selected={activePane === "plan"}
+            className={activePane === "plan" ? "active" : ""}
+            onClick={() => setActivePane("plan")}
+          >
+            Plan
+            {plan?.status === "draft" && <span className="tab-dot" aria-label="waiting for you" />}
+            {plan?.status === "running" && (
+              <span className="tab-count">
+                {plan.steps.filter((s) => s.state === "landed").length}/{plan.steps.length}
+              </span>
+            )}
+          </button>
+          <button
+            role="tab"
+            aria-selected={activePane === "night"}
+            className={activePane === "night" ? "active" : ""}
+            onClick={() => setActivePane("night")}
+          >
+            Night
+            {night?.status === "running" && (
+              <span className="tab-count" title="kept / tried">
+                {night.experiments.filter((e) => e.kept).length}/{night.experiments.length}
+              </span>
+            )}
+            {night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept) && (
+              <span className="tab-dot" aria-label="a report is waiting for you" />
+            )}
+          </button>
+          <button
+            role="tab"
+            aria-selected={activePane === "preview"}
+            className={activePane === "preview" ? "active" : ""}
+            onClick={() => setActivePane("preview")}
+          >
+            Preview
+          </button>
+          <button
+            role="tab"
+            aria-selected={activePane === "flow"}
+            className={activePane === "flow" ? "active" : ""}
+            onClick={() => setActivePane("flow")}
+          >
+            Flow
+          </button>
+          {pluginPanels.map((entry) => (
+            <button
+              key={entry.id}
+              role="tab"
+              aria-selected={openPanel?.id === entry.id}
+              className={`plugin-tab ${openPanel?.id === entry.id ? "active" : ""}`}
+              onClick={() => {
+                setPluginTab(entry.id);
+                setActivePane("plugin");
+              }}
+              title={`From the ${entry.plugin.manifest?.title || entry.plugin.manifest?.name} plugin`}
+            >
+              {entry.panel.title}
+            </button>
+          ))}
+          {activePane === "chat" && chat.some((item) => item.kind === "user" || item.kind === "assistant") && (
+            <button
+              className="new-conversation"
+              onClick={() => void newConversation()}
+              disabled={busy}
+              title="New conversation: start the head agent afresh. Workers, reviews and notes stay as they are."
+              aria-label="New conversation"
+            >
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
+            </button>
+          )}
+        </nav>
+        )}
         {projectRepo && (
           <button
             className={`repo-chip ${view === "github" ? "active" : ""}`}
@@ -1187,6 +1273,7 @@ export default function App() {
             void invoke<QuotaReport>("quotas").then(setQuotas).catch(() => setQuotas(null));
           }}
         />
+        <RailToggle open={!railCollapsed} workers={workerList} onToggle={toggleRail} />
       </header>
 
       <div className={`panes ${railCollapsed ? "rail-collapsed" : ""} ${navExpanded ? "nav-expanded" : ""}`}>
@@ -1259,87 +1346,6 @@ export default function App() {
           )}
           {/* The session stays mounted underneath, so a half-typed message survives. */}
           <div className={`session-pane ${view === "session" ? "" : "hidden"}`}>
-            <nav className="pane-tabs" role="tablist" aria-label="Main pane">
-              <button
-                role="tab"
-                aria-selected={activePane === "chat"}
-                className={activePane === "chat" ? "active" : ""}
-                onClick={() => setActivePane("chat")}
-              >
-                Chat
-              </button>
-              <button
-                role="tab"
-                aria-selected={activePane === "plan"}
-                className={activePane === "plan" ? "active" : ""}
-                onClick={() => setActivePane("plan")}
-              >
-                Plan
-                {plan?.status === "draft" && <span className="tab-dot" aria-label="waiting for you" />}
-                {plan?.status === "running" && (
-                  <span className="tab-count">
-                    {plan.steps.filter((s) => s.state === "landed").length}/{plan.steps.length}
-                  </span>
-                )}
-              </button>
-              <button
-                role="tab"
-                aria-selected={activePane === "night"}
-                className={activePane === "night" ? "active" : ""}
-                onClick={() => setActivePane("night")}
-              >
-                Night
-                {night?.status === "running" && (
-                  <span className="tab-count" title="kept / tried">
-                    {night.experiments.filter((e) => e.kept).length}/{night.experiments.length}
-                  </span>
-                )}
-                {night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept) && (
-                  <span className="tab-dot" aria-label="a report is waiting for you" />
-                )}
-              </button>
-              <button
-                role="tab"
-                aria-selected={activePane === "preview"}
-                className={activePane === "preview" ? "active" : ""}
-                onClick={() => setActivePane("preview")}
-              >
-                Preview
-              </button>
-              <button
-                role="tab"
-                aria-selected={activePane === "flow"}
-                className={activePane === "flow" ? "active" : ""}
-                onClick={() => setActivePane("flow")}
-              >
-                Flow
-              </button>
-              {pluginPanels.map((entry) => (
-                <button
-                  key={entry.id}
-                  role="tab"
-                  aria-selected={openPanel?.id === entry.id}
-                  className={`plugin-tab ${openPanel?.id === entry.id ? "active" : ""}`}
-                  onClick={() => {
-                    setPluginTab(entry.id);
-                    setActivePane("plugin");
-                  }}
-                  title={`From the ${entry.plugin.manifest?.title || entry.plugin.manifest?.name} plugin`}
-                >
-                  {entry.panel.title}
-                </button>
-              ))}
-              {activePane === "chat" && chat.some((item) => item.kind === "user" || item.kind === "assistant") && (
-                <button
-                  className="new-conversation"
-                  onClick={() => void newConversation()}
-                  disabled={busy}
-                  title="Start over with a fresh conversation. Workers, reviews and notes stay as they are."
-                >
-                  New conversation
-                </button>
-              )}
-            </nav>
             {openPanel && (
               <div className="tab-panel plugin-panel" role="tabpanel">
                 <PluginPanel
@@ -1469,7 +1475,6 @@ export default function App() {
           onStopWorker={(id) => void stopWorker(id)}
           onDecide={(id, approve, text) => void decide(id, approve, text)}
           collapsed={railCollapsed}
-          onToggle={toggleRail}
           mode={railMode}
           onMode={changeRailMode}
           changes={
