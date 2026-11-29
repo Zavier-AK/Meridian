@@ -1727,8 +1727,10 @@ function reduceChat(
           : item,
       );
 
-    case "run_finished":
-      // A turn that ended (the process went away, say) can't still be asking.
+    case "head_exited":
+      // Only a head agent that's gone can't still be asking. The end of a turn is not
+      // enough: a builder it started in the background keeps working, and asks, after
+      // the head agent's own turn is over.
       if (event.run_id !== headRun.current) return prev;
       return prev.map((item) =>
         item.kind === "permission" && (item.state === "waiting" || item.state === "sending")
