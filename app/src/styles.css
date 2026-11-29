@@ -1924,8 +1924,15 @@ button.shot-lightbox-close {
 .queued-remove:hover { color: var(--text); background: color-mix(in srgb, var(--text) 8%, transparent); }
 
 /* At the right end of the pane tabs, only on Chat once there is a conversation. */
-.pane-tabs .new-conversation { margin-left: auto; font-size: 12px; padding: 4px 10px; color: var(--muted); background: transparent; border: 1px solid color-mix(in srgb, var(--text) 12%, transparent); border-radius: 8px; }
-.pane-tabs .new-conversation:hover:not(:disabled) { color: var(--text); }
+/* New conversation: a plus at the end of the tabs, square like the panel toggle. */
+.pane-tabs .new-conversation {
+  margin-left: auto; flex-shrink: 0;
+  display: inline-grid; place-items: center;
+  width: 28px; height: 28px; padding: 0;
+  color: var(--muted); background: transparent;
+  border: 0; border-radius: 7px;
+}
+.pane-tabs .new-conversation:hover:not(:disabled) { color: var(--text); background: color-mix(in srgb, var(--text) 7%, transparent); }
 
 /* Checks and limits, under the fleet. */
 .checks-panel { margin-top: 22px; padding-top: 16px; border-top: 1px solid color-mix(in srgb, var(--text) 10%, transparent); display: flex; flex-direction: column; gap: 8px; }

@@ -1233,9 +1233,12 @@ export default function App() {
               className="new-conversation"
               onClick={() => void newConversation()}
               disabled={busy}
-              title="Start over with a fresh conversation. Workers, reviews and notes stay as they are."
+              title="New conversation: start the head agent afresh. Workers, reviews and notes stay as they are."
+              aria-label="New conversation"
             >
-              New conversation
+              <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                <path d="M7 2v10M2 7h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+              </svg>
             </button>
           )}
         </nav>
