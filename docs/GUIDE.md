@@ -194,10 +194,19 @@ turn waits for your answer.
 - **Allow** runs it this once.
 - **Always allow** also remembers the exact rule (e.g. `Bash(git add -A)` or a connector
   tool) for the project, in `.harness/allowed-tools.json`. Delete that file to forget them.
+  It only appears when there is a rule to remember: a chained command (`a; b | c`)
+  doesn't offer one.
+- **Allow all** stops asking in this project. The head agent then runs commands and edits
+  files without putting them to you, starting with whatever it's waiting on now. To have
+  it ask again, open the autonomy menu in the chat bar and tick **Ask before the head
+  agent runs a command or edits a file**. The switch is per project, and kept beside the
+  remembered rules.
 - **Deny** tells the head agent no, and not to look for another way round it.
 - **Stop** denies anything still waiting.
 
-Workers are unchanged: they run with their role's tools and never prompt.
+The autonomy dial (*Ask* to *Land most*) is about workers' changes and how they land; it
+doesn't change what the head agent asks for itself. Workers are unchanged: they run with
+their role's tools and never prompt.
 
 ### A project with no commits
 

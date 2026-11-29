@@ -364,6 +364,8 @@ export type ChatItem =
     };
 
 export type PermissionDecision = "allow" | "always" | "deny";
+/** What a permission card can answer: a decision, or "trust" (stop asking in this project). */
+export type PermissionAnswer = PermissionDecision | "trust";
 
 export const totalInput = (u: Usage) =>
   u.input_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens;

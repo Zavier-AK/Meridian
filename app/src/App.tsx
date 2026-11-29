@@ -41,7 +41,7 @@ import type {
   Flow,
   HarnessEvent,
   McpStatus,
-  PermissionDecision,
+  PermissionAnswer,
   ProjectHarnessEvent,
   ProjectStatus,
   ProjectView,
@@ -116,6 +116,8 @@ export default function App() {
   // Which note the Notes view opens on.
   const [notePath, setNotePath] = useState<string | null>(null);
   const [autonomy, setAutonomy] = useState<Autonomy>("review");
+  /** Whether the head agent may run commands and edit files here without asking. */
+  const [headTrusted, setHeadTrusted] = useState(false);
   /** Per project: which MCP servers its head agent's CLI managed to connect. */
   const [mcpStatus, setMcpStatus] = useState<Record<string, McpStatus>>({});
   // Claude's sign-in failed somewhere: the help panel, with what it said.
@@ -496,6 +498,12 @@ export default function App() {
     }
   }, []);
 
+  useEffect(() => {
+    if (!session?.project_root) return;
+    setHeadTrusted(false);
+    void invoke<boolean>("head_trust").then(setHeadTrusted).catch(() => {});
+  }, [session?.project_root]);
+
   // Whether workers can start here at all: a brand-new repository has nothing to branch from.
   useEffect(() => {
     setHasCommits(true);
@@ -826,7 +834,11 @@ export default function App() {
     }
   }
 
-  async function answerPermission(requestId: string, decision: PermissionDecision) {
+  async function answerPermission(requestId: string, decision: PermissionAnswer) {
+    if (decision === "trust") {
+      await changeHeadTrust(true, requestId);
+      return;
+    }
     const mark = (state: "waiting" | "sending" | "denied") =>
       setChat((prev) =>
         prev.map((item) =>
@@ -839,6 +851,32 @@ export default function App() {
       await invoke("answer_permission", { requestId, decision });
     } catch (err) {
       mark("denied");
+      setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+    }
+  }
+
+  /** Let the head agent go ahead without asking in this project, or make it ask again. */
+  async function changeHeadTrust(on: boolean, requestId?: string) {
+    if (requestId)
+      setChat((prev) =>
+        prev.map((item) =>
+          item.kind === "permission" && item.requestId === requestId ? { ...item, state: "sending" } : item,
+        ),
+      );
+    try {
+      // Turned on, whatever it's waiting on is allowed, and those cards settle as usual.
+      await invoke("set_head_trust", { on });
+      setHeadTrusted(on);
+      if (on)
+        setChat((prev) => [
+          ...prev,
+          {
+            kind: "notice",
+            tone: "info",
+            text: "The head agent now runs commands and edits files here without asking. To have it ask again, open the autonomy menu in the chat bar.",
+          },
+        ]);
+    } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
   }
@@ -1405,7 +1443,12 @@ export default function App() {
                 promptTokens={headPrompt}
                 tools={
                   <>
-                    <AutonomyDial level={autonomy} onChange={(level) => void changeAutonomy(level)} />
+                    <AutonomyDial
+                      level={autonomy}
+                      onChange={(level) => void changeAutonomy(level)}
+                      trusted={headTrusted}
+                      onTrust={(on) => void changeHeadTrust(on)}
+                    />
                     <PluginCommands plugins={enabledPlugins} onCommand={(plugin, command) => void runPluginCommand(plugin, command)} />
                   </>
                 }

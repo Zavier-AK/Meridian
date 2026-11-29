@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { ChatItem, PermissionDecision } from "./types";
+import type { ChatItem, PermissionAnswer } from "./types";
 import { compactTokens } from "./types";
 import { MeridianMark } from "./Brand";
 import { MAX_IMAGES, imageFiles, prepareImage, type ChatImage } from "./images";
@@ -35,7 +35,7 @@ type Props = {
   sendDraft?: number;
   onDraftForVoice?: (draft: string | null) => void;
   /** The person's answer to something the head agent asked to do. */
-  onPermission: (requestId: string, decision: PermissionDecision) => void;
+  onPermission: (requestId: string, decision: PermissionAnswer) => void;
   /** The repository has no commits yet, so workers can't start. */
   needsFirstCommit?: boolean;
   onFirstCommit?: () => void;
@@ -465,7 +465,7 @@ function PermissionCard({
   onAnswer,
 }: {
   item: Extract<ChatItem, { kind: "permission" }>;
-  onAnswer: (requestId: string, decision: PermissionDecision) => void;
+  onAnswer: (requestId: string, decision: PermissionAnswer) => void;
 }) {
   const settled = item.state === "allowed" || item.state === "denied" || item.state === "lapsed";
   return (
@@ -497,6 +497,13 @@ function PermissionCard({
               Always allow
             </button>
           )}
+          <button
+            disabled={item.state === "sending"}
+            onClick={() => onAnswer(item.requestId, "trust")}
+            title="Let the head agent run commands and edit files in this project without asking. Turn it back on in the autonomy menu in the chat bar."
+          >
+            Allow all
+          </button>
           <button
             className="deny"
             disabled={item.state === "sending"}

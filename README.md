@@ -66,7 +66,8 @@ instead of API billing, and local models cost nothing.
   change", "find me a cheaper flight". Web tasks run in their own browser and always ask
   before sending, buying or posting.
 - **Asks before it acts.** The head agent can only read and delegate; a command or file
-  change it wants is put to you with Allow / Always allow / Deny.
+  change it wants is put to you with Allow / Always allow / Deny, or *Allow all* to let
+  it go ahead without asking in that project.
 
 <table>
   <tr>

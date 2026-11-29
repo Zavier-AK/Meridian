@@ -4,6 +4,10 @@
 //! command, a file write) is put to the person in the chat: allow once, always allow, or
 //! deny. "Always" rules are kept here, in `.harness/allowed-tools.json` (git-excluded, as
 //! the rest of `.harness/`), and passed to `--allowedTools` next time the session starts.
+//!
+//! A project can also be *trusted*: the person has said the head agent may run commands
+//! and edit files there without asking at all. Then it starts with those tools approved,
+//! and anything a running head agent still asks is allowed for it.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -16,7 +20,31 @@ fn path(project: &Path) -> PathBuf {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Stored {
+    #[serde(default)]
     rules: Vec<String>,
+    /// The head agent may do anything it would otherwise ask for.
+    #[serde(default)]
+    trust_all: bool,
+}
+
+fn read(project: &Path) -> Stored {
+    std::fs::read_to_string(path(project))
+        .ok()
+        .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
+        .unwrap_or_default()
+}
+
+fn write(project: &Path, stored: &Stored) -> std::io::Result<()> {
+    let target = path(project);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
+    std::fs::write(
+        &tmp,
+        serde_json::to_string_pretty(stored).unwrap_or_default(),
+    )?;
+    std::fs::rename(&tmp, &target)
 }
 
 /// Whether `rule` is a tool name or `Tool(content)`: nothing that could smuggle another
@@ -37,14 +65,24 @@ fn well_formed(rule: &str) -> bool {
 
 /// The project's remembered rules. Missing or unreadable means none.
 pub fn load(project: &Path) -> Vec<String> {
-    std::fs::read_to_string(path(project))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-        .map(|stored| stored.rules)
-        .unwrap_or_default()
+    read(project)
+        .rules
         .into_iter()
         .filter(|rule| well_formed(rule))
         .collect()
+}
+
+/// Whether the head agent may run commands and edit files here without asking.
+pub fn trusted(project: &Path) -> bool {
+    read(project).trust_all
+}
+
+/// Trust the project, or stop trusting it. The remembered rules are kept either way.
+pub fn set_trusted(project: &Path, on: bool) -> std::io::Result<()> {
+    let mut stored = read(project);
+    stored.rules.retain(|rule| well_formed(rule));
+    stored.trust_all = on;
+    write(project, &stored)
 }
 
 /// Add `rules`, keeping those already there. Returns the full list.
@@ -55,16 +93,14 @@ pub fn remember(project: &Path, rules: &[String]) -> std::io::Result<Vec<String>
             all.push(rule.clone());
         }
     }
-    let target = path(project);
-    if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let tmp = target.with_extension(format!("json.{}.tmp", std::process::id()));
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(&Stored { rules: all.clone() }).unwrap_or_default(),
+    let trust_all = trusted(project);
+    write(
+        project,
+        &Stored {
+            rules: all.clone(),
+            trust_all,
+        },
     )?;
-    std::fs::rename(&tmp, &target)?;
     Ok(all)
 }
 
@@ -91,6 +127,25 @@ mod tests {
         forget_all(dir.path()).unwrap();
         assert!(load(dir.path()).is_empty());
         forget_all(dir.path()).unwrap();
+    }
+
+    #[test]
+    fn trust_is_kept_beside_the_rules_and_each_survives_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!trusted(dir.path()));
+        remember(dir.path(), &["Bash(git status)".into()]).unwrap();
+        set_trusted(dir.path(), true).unwrap();
+        assert!(trusted(dir.path()));
+        // Remembering another rule doesn't drop the trust, nor trust the rules.
+        remember(dir.path(), &["Write".into()]).unwrap();
+        assert!(trusted(dir.path()));
+        assert_eq!(
+            load(dir.path()),
+            vec!["Bash(git status)".to_string(), "Write".into()]
+        );
+        set_trusted(dir.path(), false).unwrap();
+        assert!(!trusted(dir.path()));
+        assert_eq!(load(dir.path()).len(), 2);
     }
 
     #[test]

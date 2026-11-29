@@ -364,8 +364,13 @@ impl Orchestrator {
         } else {
             orchestrator_role_native(model, max_turns)
         };
-        // What the person has said it may always do here.
+        // What the person has said it may always do here, or, in a trusted project,
+        // everything it would otherwise ask for.
         role.tools.extend(crate::permissions::load(project_root));
+        if crate::permissions::trusted(project_root) {
+            role.tools
+                .extend(HEAD_ASKABLE_TOOLS.iter().map(|t| t.to_string()));
+        }
         // Skills reach the head agent and, through it, native subagents. The user's MCP
         // servers are connected but not approved for the head: it stays a planner, and a
         // role that should use one lists its tools.
