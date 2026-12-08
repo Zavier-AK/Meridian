@@ -66,6 +66,9 @@ pub struct BackgroundSettings {
     /// Its own two colours, `#rrggbb`; `None` follows the theme's accents.
     pub accent: Option<String>,
     pub accent_2: Option<String>,
+    /// Fade it out across the middle of the window, so it frames what you read
+    /// rather than sitting behind it.
+    pub clear_middle: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -77,6 +80,7 @@ impl Default for BackgroundSettings {
             grain: 12,
             accent: None,
             accent_2: None,
+            clear_middle: true,
         }
     }
 }
@@ -398,6 +402,7 @@ mod tests {
                 grain: 10,
                 accent: Some("#ff7ac6".into()),
                 accent_2: None,
+                clear_middle: false,
             },
         };
         save_to(&path, &settings).unwrap();

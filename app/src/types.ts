@@ -487,6 +487,8 @@ export type BackgroundSettings = {
   /** Its own colours; `null` follows the theme's accents. */
   accent: string | null;
   accent_2: string | null;
+  /** Fade it out across the middle of the window, so it frames the reading area. */
+  clear_middle?: boolean;
 };
 
 export type NoteInfo = { path: string; title: string; modified: number; bytes: number };

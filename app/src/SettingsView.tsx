@@ -453,6 +453,14 @@ function BackgroundSection({
               <span className="mono muted">{background.grain}px</span>
             </label>
           </div>
+          <label className="toggle-row">
+            <input
+              type="checkbox"
+              checked={background.clear_middle ?? true}
+              onChange={(event) => onChange({ clear_middle: event.target.checked })}
+            />
+            <span>Keep the middle clear, so it frames what you read</span>
+          </label>
           <div className="background-colours">
             <label className="toggle-row">
               <input

@@ -105,14 +105,15 @@ button {
 }
 button:hover:not(:disabled) { border-color: var(--border-strong); background: var(--accent-soft); }
 button:disabled { opacity: 0.4; cursor: default; }
+/* Solid, not a gradient: one quiet accent, so the primary action stands out by itself. */
 button.primary {
-  background: var(--gradient);
+  background: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
 }
 button.primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, var(--accent-strong), color-mix(in srgb, var(--accent-strong) 55%, var(--accent-2)));
+  background: var(--accent-strong);
   border-color: transparent;
 }
 button.danger { color: var(--error); }

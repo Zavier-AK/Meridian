@@ -8,6 +8,7 @@ export const THEME_DEFAULTS = { base: "#16121a", accent: "#ff9ebb", accent_2: "#
 
 /** Ready-made themes: three colours each, which is all a theme is. */
 export const PRESETS: { name: string; base: string | null; accent: string | null; accent_2: string | null }[] = [
+  { name: "Mono", base: "#0c0c0d", accent: "#ededee", accent_2: "#8a8f98" },
   { name: "Sakura", base: null, accent: null, accent_2: null },
   { name: "Ember", base: "#0c0c0e", accent: "#ff7a1a", accent_2: "#ffc43d" },
   { name: "Tide", base: "#0a1418", accent: "#4fd1c5", accent_2: "#7c9cff" },

@@ -18,6 +18,7 @@ export const BACKGROUND_DEFAULTS: BackgroundSettings = {
   grain: 12,
   accent: null,
   accent_2: null,
+  clear_middle: true,
 };
 
 export const BACKGROUND_STYLES: { id: BackgroundStyle; label: string; about: string }[] = [
@@ -492,11 +493,15 @@ export function createRenderer(canvas: AnyCanvas): Renderer {
       ctx.font = `${settings.grain - 1}px ui-monospace, "SF Mono", Menlo, monospace`;
       ctx.textBaseline = "top";
       buckets.clear();
+      // With the middle kept clear, each column's brightness is scaled by how far it is
+      // from the centre: nothing in the middle third, full strength at the edges.
+      const keepClear = settings.clear_middle ?? true;
       for (let r = 0; r < rows; r++) {
         const y = (r + 0.5) / rows;
         for (let c = 0; c < cols; c++) {
           const x = ((c + 0.5) / cols) * scene.aspect;
-          const [v, g] = field(x, y, scene, r * cols + c);
+          const [raw, g] = field(x, y, scene, r * cols + c);
+          const v = keepClear ? raw * clamp((Math.abs((c + 0.5) / cols - 0.5) - 0.17) / 0.23) : raw;
           const k = Math.min(RAMP.length - 1, Math.floor(clamp(v) * RAMP.length));
           if (k === 0) continue;
           const key = Math.round(clamp(g) * (TINTS - 1)) * 64 + k;
