@@ -33,6 +33,7 @@ import type {
   AppSettings,
   Autonomy,
   Plan,
+  Route,
   NightConfig,
   NightReport,
   Heard,
@@ -98,6 +99,8 @@ export default function App() {
   const [limitsOpen, setLimitsOpen] = useState(false);
   /** The side chat: quick questions that don't go to the head agent. */
   const [sideOpen, setSideOpen] = useState(false);
+  /** A quick question the router sent to the side chat. */
+  const [sideAsk, setSideAsk] = useState<{ text: string; at: number } | null>(null);
   const [quotas, setQuotas] = useState<QuotaReport | null>(null);
   /** The session, or one of the two full-pane views that replace it. */
   const [view, setView] = useState<AppView>("session");
@@ -696,12 +699,46 @@ export default function App() {
       setQueued((prev) => [...prev, { text, shown, images }]);
       return;
     }
-    setChat((prev) => [...prev, { kind: "user", text: shown, images: images.map((i) => i.preview) }]);
+    // The router sorts the message first: rules at once, Haiku for what they can't tell.
+    // A quick question goes to the side chat; anything else reaches the head agent with
+    // the route as a suggestion under it. Routing never stops a message from being sent.
+    let route: Route | null = null;
+    // Busy while it routes, so a second message queues behind this one.
+    setBusy(true);
+    busyRef.current = true;
+    if (session && !images.length) {
+      try {
+        const answer = await invoke<{ route: Route | null; toSideChat: boolean }>("route_message", {
+          projectRoot: session.project_root,
+          text,
+          roles: session.roles.filter((r) => r.available).map((r) => ({ name: r.name, brief: r.brief ?? null })),
+        });
+        route = answer.route;
+        if (answer.toSideChat) {
+          setSideOpen(true);
+          setSideAsk({ text, at: Date.now() });
+          setChat((prev) => [
+            ...prev,
+            {
+              kind: "notice",
+              tone: "info",
+              text: `"${firstLine(shown)}" looked like a quick question, so the side chat is answering it. "Hand this to the head agent" there sends it on.`,
+            },
+          ]);
+          setBusy(false);
+          return;
+        }
+      } catch {
+        // No route; the head agent sorts it out as it always has.
+      }
+    }
+    setChat((prev) => [...prev, { kind: "user", text: shown, images: images.map((i) => i.preview), route: route ?? undefined }]);
     setBusy(true);
     try {
       await invoke("send_turn", {
         text,
         images: images.length ? images.map(({ media_type, data }) => ({ media_type, data })) : null,
+        route,
       });
     } catch (err) {
       setBusy(false);
@@ -1653,6 +1690,7 @@ export default function App() {
       {sideOpen && (
         <SideChat
           projectRoot={session.project_root}
+          ask={sideAsk}
           onClose={() => setSideOpen(false)}
           onHandOff={(text) => {
             setSideOpen(false);

@@ -45,6 +45,30 @@ pub struct Settings {
     pub home_folder: Option<String>,
     /// The moving ASCII layer behind the window.
     pub background: BackgroundSettings,
+    /// Sorting each message before the head agent sees it.
+    pub router: RouterSettings,
+}
+
+/// The router: plain rules first, then the newest Haiku for what they can't settle.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RouterSettings {
+    /// Route messages at all. Off, every message goes to the head agent untouched.
+    pub enabled: bool,
+    /// Ask Haiku when the rules can't tell. Off, only the rules route.
+    pub use_model: bool,
+    /// Send a quick question to the side chat instead of the head agent.
+    pub questions_to_side_chat: bool,
+}
+
+impl Default for RouterSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            use_model: true,
+            questions_to_side_chat: true,
+        }
+    }
 }
 
 /// The ASCII background's styles, as `asciiEngine.ts` draws them; "off" draws none.
@@ -172,6 +196,7 @@ impl Default for Settings {
             notes: NotesSettings::default(),
             home_folder: None,
             background: BackgroundSettings::default(),
+            router: RouterSettings::default(),
         }
     }
 }
@@ -395,6 +420,11 @@ mod tests {
                 folder: Some("/Users/me/Vault".into()),
             },
             home_folder: Some("/Users/me/Meridian Home".into()),
+            router: RouterSettings {
+                enabled: true,
+                use_model: false,
+                questions_to_side_chat: false,
+            },
             background: BackgroundSettings {
                 style: "sakura".into(),
                 intensity: 0.4,

@@ -340,7 +340,7 @@ export type UsageRow = {
 
 /** One rendered item in the head transcript. */
 export type ChatItem =
-  | { kind: "user"; text: string; images?: string[]; attached?: number }
+  | { kind: "user"; text: string; images?: string[]; attached?: number; route?: Route }
   /** Images an agent's tools returned, in a row: screenshots it took, pictures it opened. */
   | { kind: "shots"; runId: string; paths: string[] }
   | { kind: "assistant"; text: string }
@@ -457,6 +457,22 @@ export type RoleTools = {
   native: boolean;
 };
 
+/** The router's decision on a message. Mirrors `harness_core::router::Route`. */
+export type Route = {
+  lane: "question" | "general" | "build";
+  role: string | null;
+  risk: "low" | "medium" | "high";
+  reason: string;
+  source: "rules" | "model";
+  millis: number;
+};
+
+export type RouterSettings = {
+  enabled: boolean;
+  use_model: boolean;
+  questions_to_side_chat: boolean;
+};
+
 export type AppSettings = {
   default_model: string | null;
   max_turns: number;
@@ -474,6 +490,7 @@ export type AppSettings = {
   home_folder?: string | null;
   /** The moving ASCII layer behind the window. Mirrors `settings::BackgroundSettings`. */
   background?: BackgroundSettings;
+  router?: RouterSettings;
 };
 
 export type BackgroundSettings = {

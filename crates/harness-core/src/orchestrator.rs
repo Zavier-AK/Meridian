@@ -458,6 +458,17 @@ impl Orchestrator {
         text: &str,
         inputs: &[crate::attachments::ImageInput],
     ) -> Result<()> {
+        self.send_routed(text, inputs, None).await
+    }
+
+    /// [`Self::send_with_images`], with the router's suggestion as a line under the
+    /// message. The chat records the person's words alone.
+    pub async fn send_routed(
+        &mut self,
+        text: &str,
+        inputs: &[crate::attachments::ImageInput],
+        route: Option<&crate::router::Route>,
+    ) -> Result<()> {
         let images = crate::attachments::save(&self.project_root, inputs)?;
         self.harness
             .record_head_event(HarnessEvent::UserMessage {
@@ -479,6 +490,9 @@ impl Orchestrator {
                 message.push_str(&crate::notes::Notes::recall_block(&hits));
                 self.recalled.extend(hits.into_iter().map(|h| h.path));
             }
+        }
+        if let Some(route) = route {
+            message.push_str(&crate::router::hint(route));
         }
         message.push_str(&crate::attachments::note(&images));
         self.session.send_with_images(&message, &images).await

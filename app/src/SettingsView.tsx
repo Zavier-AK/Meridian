@@ -100,6 +100,7 @@ export default function SettingsView({ onSaved, onClose, project }: Props) {
   }
 
   const update = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
+  const router = settings.router ?? { enabled: true, use_model: true, questions_to_side_chat: true };
 
   return (
     <section className="settings-view" aria-label="Settings">
@@ -156,6 +157,41 @@ export default function SettingsView({ onSaved, onClose, project }: Props) {
           <BuildModels projectRoot={project.root} backends={project.backends} onRolesChanged={project.onRolesChanged} />
         </div>
       )}
+
+      <div className="settings-section">
+        <h3>Routing</h3>
+        <p className="muted">
+          Each message is sorted before the head agent reads it: plain rules first, then the newest
+          Haiku for what they can't tell. The head agent sees the result as a suggestion, and it
+          shows under your message.
+        </p>
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={router.enabled}
+            onChange={(event) => update({ router: { ...router, enabled: event.target.checked } })}
+          />
+          <span>Route messages</span>
+        </label>
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={router.use_model}
+            disabled={!router.enabled}
+            onChange={(event) => update({ router: { ...router, use_model: event.target.checked } })}
+          />
+          <span>Ask Haiku when the rules can't tell (about a second or two, on your subscription)</span>
+        </label>
+        <label className="toggle-row">
+          <input
+            type="checkbox"
+            checked={router.questions_to_side_chat}
+            disabled={!router.enabled}
+            onChange={(event) => update({ router: { ...router, questions_to_side_chat: event.target.checked } })}
+          />
+          <span>Answer quick questions in the side chat, so they don't cost the head agent context</span>
+        </label>
+      </div>
 
       <div className="settings-section">
         <h3>Notifications</h3>

@@ -14,10 +14,13 @@ export default function SideChat({
   projectRoot,
   onClose,
   onHandOff,
+  ask: incoming,
 }: {
   projectRoot: string;
   onClose: () => void;
   onHandOff: (text: string) => void;
+  /** A question routed here from the chat box, asked as soon as it arrives. */
+  ask?: { text: string; at: number } | null;
 }) {
   const [messages, setMessages] = useState<SideMessage[]>([]);
   const [draft, setDraft] = useState("");
@@ -44,10 +47,20 @@ export default function SideChat({
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  async function ask() {
-    const text = draft.trim();
+  // A quick question the router sent here: asked once history has loaded.
+  const askedAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!incoming || askedAt.current === incoming.at) return;
+    askedAt.current = incoming.at;
+    void ask(incoming.text);
+    // `ask` only reads state through setters; it is safe to leave out.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [incoming]);
+
+  async function ask(given?: string) {
+    const text = (given ?? draft).trim();
     if (!text || asking) return;
-    setDraft("");
+    if (given === undefined) setDraft("");
     setError(null);
     setAsking(true);
     setMessages((prev) => [...prev, { from: "you", text }]);
