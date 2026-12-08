@@ -1,14 +1,11 @@
 import { useState } from "react";
-import type { DetectedBackend, Role, Worker, WorkerActivity } from "./types";
+import type { Worker, WorkerActivity } from "./types";
 import { compactTokens, totalInput } from "./types";
 
 type Props = {
   workers: Worker[];
-  roles: Role[];
-  backends: DetectedBackend[];
   selected: string | null;
   onSelect: (id: string) => void;
-  onChangeFleet: () => void;
   onStopWorker: (id: string) => void;
   onDecide: (id: string, approve: boolean, text?: string) => void;
   collapsed: boolean;
@@ -42,11 +39,8 @@ const STATUS_LABEL: Record<Worker["status"], string> = {
 
 export default function WorkerRail({
   workers,
-  roles,
-  backends,
   selected,
   onSelect,
-  onChangeFleet,
   onStopWorker,
   onDecide,
   collapsed,
@@ -86,70 +80,9 @@ export default function WorkerRail({
         changes
       ) : (
         <>
-      <div className="rail-subhead">
-        <h3 className="first">Detected</h3>
-        <button className="link" onClick={onChangeFleet}>
-          Change fleet
-        </button>
-      </div>
-      <ul className="backend-inventory">
-        {backends.map((backend) => (
-          <li key={backend.id} title={backend.message}>
-            <span className={`backend-dot ${backend.available ? "ready" : "down"}`} />
-            <span>
-              <span className="backend-label">{backend.label}</span>
-              <span className={`muted mono fleet-backend ${backend.available ? "" : "wrap"}`}>
-                {backend.available
-                  ? backend.models
-                      .filter((model) => model.capability === "chat")
-                      .map((model) => model.id)
-                      .join(", ") || "connected"
-                  : // A missing CLI says how to get it; a missing server just is not running.
-                    backend.base_url
-                    ? "not detected"
-                    : backend.message}
-              </span>
-            </span>
-          </li>
-        ))}
-      </ul>
-
       {workers.length === 0 && (
         <div className="rail-empty">
-          <p className="muted">Nothing delegated yet.</p>
-          <h3>Fleet</h3>
-          <ul className="fleet">
-            {roles.map((role) => (
-              <li
-                key={role.name}
-                className={role.available ? "" : "unavailable"}
-                title={role.unavailable_reason ?? role.brief ?? undefined}
-              >
-                <div className="fleet-row">
-                  <span className="role-name">{role.name}</span>
-                  <div className="fleet-badges">
-                    <span className={`badge ${role.can_edit_files ? "write" : "read"}`}>
-                      {role.isolation}
-                    </span>
-                    {!role.available && <span className="badge limited">unavailable</span>}
-                  </div>
-                </div>
-                <span className="muted mono fleet-backend">
-                  {role.provider}
-                  {role.model ? `/${role.model}` : ""}
-                </span>
-                {!role.available && (
-                  // The reason used to live only in a tooltip, which is where nobody looks.
-                  <span className="fleet-reason">
-                    {role.unavailable_reason ?? "backend not reachable"}{" "}
-                    <button className="link" onClick={onChangeFleet}>
-                      Fix
-                    </button>
-                  </span>
-                )}
-              </li>
-            ))}
-          </ul>
+          <p className="muted">Nothing delegated yet. Models for each role are in Settings, under Build.</p>
         </div>
       )}
 

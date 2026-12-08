@@ -105,14 +105,15 @@ button {
 }
 button:hover:not(:disabled) { border-color: var(--border-strong); background: var(--accent-soft); }
 button:disabled { opacity: 0.4; cursor: default; }
+/* Solid, not a gradient: one quiet accent, so the primary action stands out by itself. */
 button.primary {
-  background: var(--gradient);
+  background: var(--accent);
   border-color: transparent;
   color: var(--on-accent);
   font-weight: 600;
 }
 button.primary:hover:not(:disabled) {
-  background: linear-gradient(135deg, var(--accent-strong), color-mix(in srgb, var(--accent-strong) 55%, var(--accent-2)));
+  background: var(--accent-strong);
   border-color: transparent;
 }
 button.danger { color: var(--error); }
@@ -649,7 +650,8 @@ button.link {
   color: var(--accent); font-size: 12px; cursor: pointer;
 }
 button.link:hover { color: var(--accent-strong); }
-.fleet-drawer .fleet-setup { margin-top: 12px; }
+.settings-section .fleet-setup { margin-top: 12px; }
+.settings-backends { margin: 4px 0 8px; }
 
 .main-pane.switching { opacity: 0.5; pointer-events: none; }
 .add-project {

@@ -9,16 +9,25 @@ import { FONTS, applyFont } from "./fonts";
 import { PRESETS, THEME_DEFAULTS, applyTheme, isLightColour } from "./appSettings";
 import SignInPanel from "./SignInPanel";
 import OpenRouterSettings from "./OpenRouterSettings";
+import BuildModels from "./BuildModels";
+import type { DetectedBackend, Role } from "./types";
 
 type Props = {
   onSaved: (settings: AppSettings) => void;
   onClose: () => void;
+  /** The open project, for its Build models. None at Home or before a project opens. */
+  project?: {
+    root: string;
+    name: string;
+    backends: DetectedBackend[];
+    onRolesChanged: (roles: Role[]) => void;
+  } | null;
 };
 
 /** Aliases the Claude CLI resolves itself, so they never go stale with a model release. */
 const MODELS = ["opus", "sonnet", "haiku"];
 
-export default function SettingsView({ onSaved, onClose }: Props) {
+export default function SettingsView({ onSaved, onClose, project }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saved, setSaved] = useState<AppSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,9 +113,10 @@ export default function SettingsView({ onSaved, onClose }: Props) {
       {error && <p className="error">{error}</p>}
 
       <div className="settings-section">
-        <h3>Head agent</h3>
+        <h3>General: the head agent</h3>
         <p className="muted">
-          Used when a project opens. A head agent already running keeps what it started with.
+          Talks to you, plans, writes and hands software work to Build. Always Claude, on your
+          subscription. Used when a project opens. A head agent already running keeps what it started with.
           “sonnet” and “opus” always mean the newest of each.
         </p>
         <label className="field">
@@ -135,6 +145,17 @@ export default function SettingsView({ onSaved, onClose }: Props) {
           />
         </label>
       </div>
+
+      {project && (
+        <div className="settings-section">
+          <h3>Build: {project.name}</h3>
+          <p className="muted">
+            The model each role in this project runs on, and what checks a change before it can
+            land. The head agent picks the role for each task; changes apply to the next one.
+          </p>
+          <BuildModels projectRoot={project.root} backends={project.backends} onRolesChanged={project.onRolesChanged} />
+        </div>
+      )}
 
       <div className="settings-section">
         <h3>Notifications</h3>
@@ -432,6 +453,14 @@ function BackgroundSection({
               <span className="mono muted">{background.grain}px</span>
             </label>
           </div>
+          <label className="toggle-row">
+            <input
+              type="checkbox"
+              checked={background.clear_middle ?? true}
+              onChange={(event) => onChange({ clear_middle: event.target.checked })}
+            />
+            <span>Keep the middle clear, so it frames what you read</span>
+          </label>
           <div className="background-colours">
             <label className="toggle-row">
               <input

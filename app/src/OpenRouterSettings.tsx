@@ -153,7 +153,7 @@ export default function OpenRouterSettings({ models, onChange }: Props) {
       <span className="settings-name">Models to offer roles</span>
       {models.length === 0 ? (
         <p className="muted">
-          None yet. Add a few here, then pick them for a role in <b>Change fleet</b>.
+          None yet. Add a few here, then pick them for a role under <b>Build</b> below.
         </p>
       ) : (
         <ul className="settings-list openrouter-models">
