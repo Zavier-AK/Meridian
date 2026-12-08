@@ -13,7 +13,7 @@ import ProjectRail, { type AppView } from "./ProjectRail";
 import GitHubView, { BranchIcon, tracking } from "./GitHubView";
 import LimitsPanel from "./LimitsPanel";
 import BudgetMeter from "./BudgetMeter";
-import NeedsYou, { type NeedsYouItem } from "./NeedsYou";
+import Inbox, { type InboxItem, type InboxRunning } from "./Inbox";
 import PreviewPanel from "./PreviewPanel";
 import ToolsView from "./ToolsView";
 import AutonomyDial, { nextStop } from "./AutonomyDial";
@@ -71,7 +71,7 @@ export default function App() {
   const [queued, setQueued] = useState<{ text: string; shown: string; images: ChatImage[] }[]>([]);
   const busyRef = useRef(false);
   busyRef.current = busy;
-  const [activePane, setActivePane] = useState<"chat" | "plan" | "night" | "preview" | "flow" | "plugin">("chat");
+  const [activePane, setActivePane] = useState<"inbox" | "chat" | "plan" | "night" | "preview" | "flow" | "plugin">("inbox");
   // What moved between you, the head agent and the workers, newest first.
   const [flows, setFlows] = useState<Flow[]>([]);
   const workersRef = useRef<Record<string, Worker>>({});
@@ -193,7 +193,7 @@ export default function App() {
     const still = plugins.some(
       (p) => p.key === key && p.state === "on" && p.manifest?.panels.some((x) => x.id === panel),
     );
-    if (!still) setActivePane("chat");
+    if (!still) setActivePane("inbox");
   }, [activePane, pluginTab, plugins]);
 
   useEffect(() => {
@@ -396,7 +396,7 @@ export default function App() {
       const info = await invoke<SessionInfo>("open_home");
       startFirst(info);
       setView("session");
-      setActivePane("chat");
+      setActivePane("inbox");
       await refreshProjects();
     } catch (err) {
       setHomeError(String(err));
@@ -1043,35 +1043,51 @@ export default function App() {
 
   workersRef.current = workers;
 
-  // Everything waiting on the person, for the title bar's Needs you list.
-  const toChat = () => {
+  // Everything waiting on the person: the inbox, which is the home pane.
+  const toPane = (pane: "plan" | "night") => () => {
     setView("session");
-    setActivePane("chat");
+    setActivePane(pane);
   };
-  const needsYou: NeedsYouItem[] = [
-    ...chat.flatMap((item): NeedsYouItem[] =>
+  const inbox: InboxItem[] = [
+    ...chat.flatMap((item): InboxItem[] =>
       item.kind === "permission" && item.state === "waiting"
-        ? [{ key: `ask-${item.requestId}`, kind: "ask" as const, label: `The head agent wants to: ${item.description}`, open: toChat }]
+        ? [{
+            key: `ask-${item.requestId}`,
+            kind: "ask" as const,
+            category: "general" as const,
+            title: `Allow: ${firstLine(item.description)}`,
+            sub: `The head agent wants to use ${item.tool}`,
+            evidence: [{ label: "Tool", value: item.tool, tone: "info" as const }],
+            body: item.detail ?? undefined,
+            actions: [
+              { label: "Allow", primary: true, run: () => void answerPermission(item.requestId, "allow") },
+              { label: "Always allow", run: () => void answerPermission(item.requestId, "always") },
+              { label: "Deny", run: () => void answerPermission(item.requestId, "deny") },
+            ],
+          }]
         : [],
     ),
-    ...Object.values(workers).flatMap((worker): NeedsYouItem[] => {
+    ...Object.values(workers).flatMap((worker): InboxItem[] => {
+      const meta = [worker.role, worker.provider, worker.branch].filter(Boolean).join(" · ");
       if (worker.status === "awaiting_approval") {
         return [{
           key: `approve-${worker.id}`,
           kind: "approve" as const,
-          label: `${worker.role}: ${firstLine(worker.task ?? "a delegation")}`,
-          open: () => setSelectedWorker(worker.id),
+          category: "build" as const,
+          title: `${worker.role}: ${firstLine(worker.task ?? "a delegation")}`,
+          sub: "Waiting for your go-ahead before it starts",
+          meta,
+          evidence: [],
+          body: worker.task,
+          actions: [
+            { label: "Start it", primary: true, run: () => void decide(worker.id, true) },
+            { label: "Decline", run: () => void decide(worker.id, false) },
+          ],
         }];
       }
       const settled = worker.status === "done" || worker.status === "failed" || worker.status === "cancelled";
       if (worker.branch && !worker.landed && settled) {
-        const files = worker.diff?.files_changed ?? 0;
-        return [{
-          key: `review-${worker.id}`,
-          kind: "review" as const,
-          label: `${worker.role}'s change, ${files} file${files === 1 ? "" : "s"}`,
-          open: () => setSelectedWorker(worker.id),
-        }];
+        return [reviewItem(worker, meta)];
       }
       return [];
     }),
@@ -1079,25 +1095,69 @@ export default function App() {
       ? [{
           key: `plan-${plan.id}`,
           kind: "plan" as const,
-          label: `Run or edit "${plan.title}"`,
-          open: () => {
-            setView("session");
-            setActivePane("plan");
-          },
+          category: "build" as const,
+          title: plan.title,
+          sub: `A plan of ${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}, ready to run or edit`,
+          evidence: [],
+          actions: [{ label: "Open the plan", primary: true, run: toPane("plan") }],
         }]
       : []),
     ...(night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept)
       ? [{
           key: `night-${night.id}`,
           kind: "night" as const,
-          label: "Its report is ready",
-          open: () => {
-            setView("session");
-            setActivePane("night");
-          },
+          category: "build" as const,
+          title: "The night shift's report is ready",
+          sub: `${night.experiments.filter((e) => e.kept).length} of ${night.experiments.length} kept`,
+          evidence: [],
+          actions: [{ label: "Open the report", primary: true, run: toPane("night") }],
         }]
       : []),
   ];
+  const running: InboxRunning[] = Object.values(workers)
+    .filter((w) => w.status === "running" || w.status === "preparing")
+    .map((w) => ({ id: w.id, role: w.role, doing: w.currentTool ?? "" }));
+
+  function reviewItem(worker: Worker, meta: string): InboxItem {
+    const diff = worker.diff;
+    const report = worker.verification?.state === "done" ? worker.verification.report : null;
+    const checking = worker.verification?.state === "running";
+    const tone = (status: string) =>
+      status === "passed" ? ("ok" as const) : status === "failed" || status === "error" ? ("bad" as const) : ("info" as const);
+    const evidence = [
+      ...(report
+        ? [{
+            label: "Risk",
+            value: report.verified ? `${report.risk}${report.reasons[0] ? `: ${report.reasons[0]}` : ""}` : "unverified: nothing checked it",
+            tone: !report.verified || report.risk === "high" ? ("bad" as const) : report.risk === "medium" ? ("warn" as const) : ("ok" as const),
+          }]
+        : [{ label: "Checks", value: checking ? "running…" : "none yet", tone: "info" as const }]),
+      ...(report?.checks ?? (worker.verification?.state === "running" ? worker.verification.checks : [])).map((check) => ({
+        label: check.name,
+        value: check.summary,
+        tone: tone(check.status),
+      })),
+    ];
+    const size = diff ? `+${diff.insertions} −${diff.deletions} in ${diff.files_changed} file${diff.files_changed === 1 ? "" : "s"}` : "no diff yet";
+    return {
+      key: `review-${worker.id}`,
+      kind: "review",
+      category: "build",
+      title: `${worker.role}: ${firstLine(worker.task ?? worker.summary ?? "a change")}`,
+      sub: [report ? `${report.verified ? report.risk : "unverified"} risk` : checking ? "checking" : null, size, worker.status === "failed" ? "failed" : null]
+        .filter(Boolean)
+        .join(" · "),
+      meta,
+      evidence,
+      body: worker.summary || undefined,
+      files: diff?.files ?? [],
+      actions: [
+        { label: "Merge", primary: true, run: () => void resolveMerge(worker.id, true) },
+        { label: "Review in full", run: () => setSelectedWorker(worker.id) },
+        { label: "Discard", run: () => void resolveMerge(worker.id, false) },
+      ],
+    };
+  }
   const enabledPlugins = plugins.filter((plugin) => plugin.state === "on");
   const pluginPanels = enabledPlugins.flatMap((plugin) =>
     (plugin.manifest?.panels ?? []).map((panel) => ({ id: `${plugin.key}#${panel.id}`, plugin, panel })),
@@ -1200,33 +1260,20 @@ export default function App() {
         <nav className="pane-tabs" role="tablist" aria-label="Main pane">
           <button
             role="tab"
+            aria-selected={activePane === "inbox"}
+            className={activePane === "inbox" ? "active" : ""}
+            onClick={() => setActivePane("inbox")}
+          >
+            Inbox
+            {inbox.length > 0 && <span className="tab-count">{inbox.length}</span>}
+          </button>
+          <button
+            role="tab"
             aria-selected={activePane === "chat"}
             className={activePane === "chat" ? "active" : ""}
             onClick={() => setActivePane("chat")}
           >
             Chat
-          </button>
-          <button
-            role="tab"
-            aria-selected={activePane === "plan"}
-            className={activePane === "plan" ? "active" : ""}
-            onClick={() => setActivePane("plan")}
-          >
-            Plan
-            {plan?.status === "draft" && <span className="tab-dot" aria-label="waiting for you" />}
-            {plan?.status === "running" && (
-              <span className="tab-count">
-                {plan.steps.filter((s) => s.state === "landed").length}/{plan.steps.length}
-              </span>
-            )}
-          </button>
-          <button
-            role="tab"
-            aria-selected={activePane === "preview"}
-            className={activePane === "preview" ? "active" : ""}
-            onClick={() => setActivePane("preview")}
-          >
-            Preview
           </button>
           <button
             role="tab"
@@ -1237,12 +1284,31 @@ export default function App() {
             Flow
           </button>
           <MoreTabs
-            active={activePane === "night" || activePane === "plugin"}
+            active={activePane === "plan" || activePane === "preview" || activePane === "night" || activePane === "plugin"}
             dot={
-              !!night &&
-              (night.status === "running" || (!night.proposed_as && night.experiments.some((e) => e.kept)))
+              plan?.status === "draft" ||
+              (!!night &&
+                (night.status === "running" || (!night.proposed_as && night.experiments.some((e) => e.kept))))
             }
             items={[
+              {
+                id: "plan",
+                label: "Plan",
+                selected: activePane === "plan",
+                badge:
+                  plan?.status === "running"
+                    ? `${plan.steps.filter((s) => s.state === "landed").length}/${plan.steps.length}`
+                    : plan?.status === "draft"
+                      ? "draft"
+                      : undefined,
+                onSelect: () => setActivePane("plan"),
+              },
+              {
+                id: "preview",
+                label: "Preview",
+                selected: activePane === "preview",
+                onSelect: () => setActivePane("preview"),
+              },
               {
                 id: "night",
                 label: "Night",
@@ -1302,7 +1368,6 @@ export default function App() {
           </button>
         )}
         <span className="titlebar-spacer" data-tauri-drag-region />
-        <NeedsYou items={needsYou} />
         <BudgetMeter
           usage={usage}
           rateLimited={rateLimited}
@@ -1394,6 +1459,16 @@ export default function App() {
                   title={openPanel.panel.title}
                   context={panelContext}
                   onAsk={askInChat}
+                />
+              </div>
+            )}
+            {activePane === "inbox" && (
+              <div className="tab-panel inbox-panel" role="tabpanel">
+                <Inbox
+                  items={inbox}
+                  running={running}
+                  onAsk={(text) => void send(text)}
+                  onOpenChat={() => setActivePane("chat")}
                 />
               </div>
             )}
