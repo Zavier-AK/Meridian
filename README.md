@@ -121,7 +121,7 @@ git clone https://github.com/Zavier-AK/Meridian.git && cd Meridian
 
 That builds Meridian and installs it in Applications, so from then on it opens from
 Launchpad, Spotlight or the Dock. **To update, run `./scripts/install-mac.sh` again**: it
-pulls the latest code, rebuilds and reinstalls. Working on Meridian itself? `cd app &&
+switches to the latest main, rebuilds and reinstalls. Working on Meridian itself? `cd app &&
 npm install && npm run tauri dev` runs it with live reload instead.
 
 It opens straight into a chat in its home folder. To work on a project, press **+** in the
