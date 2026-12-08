@@ -14,6 +14,7 @@ import GitHubView, { BranchIcon, tracking } from "./GitHubView";
 import LimitsPanel from "./LimitsPanel";
 import BudgetMeter from "./BudgetMeter";
 import Inbox, { type InboxItem, type InboxRunning } from "./Inbox";
+import SideChat from "./SideChat";
 import PreviewPanel from "./PreviewPanel";
 import ToolsView from "./ToolsView";
 import AutonomyDial, { nextStop } from "./AutonomyDial";
@@ -97,6 +98,8 @@ export default function App() {
   const [switching, setSwitching] = useState(false);
   const [adding, setAdding] = useState(false);
   const [limitsOpen, setLimitsOpen] = useState(false);
+  /** The side chat: quick questions that don't go to the head agent. */
+  const [sideOpen, setSideOpen] = useState(false);
   const [quotas, setQuotas] = useState<QuotaReport | null>(null);
   /** The session, or one of the two full-pane views that replace it. */
   const [view, setView] = useState<AppView>("session");
@@ -1376,6 +1379,14 @@ export default function App() {
             void invoke<QuotaReport>("quotas").then(setQuotas).catch(() => setQuotas(null));
           }}
         />
+        <button
+          className={`side-chat-toggle ${sideOpen ? "active" : ""}`}
+          onClick={() => setSideOpen((open) => !open)}
+          aria-pressed={sideOpen}
+          title="Side chat: a quick question, without the head agent"
+        >
+          Ask
+        </button>
         <RailToggle open={!railCollapsed} workers={workerList} onToggle={toggleRail} />
       </header>
 
@@ -1640,6 +1651,19 @@ export default function App() {
           onRolesChanged={(roles) =>
             setSession((current) => (current ? { ...current, roles } : current))
           }
+        />
+      )}
+
+      {sideOpen && (
+        <SideChat
+          projectRoot={session.project_root}
+          onClose={() => setSideOpen(false)}
+          onHandOff={(text) => {
+            setSideOpen(false);
+            setView("session");
+            setActivePane("chat");
+            void send(text, "Handed over from the side chat");
+          }}
         />
       )}
 

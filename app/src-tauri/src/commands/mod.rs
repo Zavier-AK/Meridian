@@ -12,4 +12,5 @@ pub(crate) mod plans;
 pub(crate) mod preview;
 pub(crate) mod projects;
 pub(crate) mod sessions;
+pub(crate) mod side_chat;
 pub(crate) mod workers;

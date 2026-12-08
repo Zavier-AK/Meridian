@@ -1,0 +1,140 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+type SideMessage = { from: "you" | "side"; text: string; isError?: boolean };
+type SideChatState = { sessionId: string | null; messages: SideMessage[] };
+
+/**
+ * Quick questions about the project, without the head agent. It is its own read-only
+ * conversation on a cheap model, so asking costs the head agent nothing: its context and
+ * its plan stay as they were. It keeps its history per project. When a question turns
+ * out to be real work, "Hand to the head agent" passes the last question and answer on.
+ */
+export default function SideChat({
+  projectRoot,
+  onClose,
+  onHandOff,
+}: {
+  projectRoot: string;
+  onClose: () => void;
+  onHandOff: (text: string) => void;
+}) {
+  const [messages, setMessages] = useState<SideMessage[]>([]);
+  const [draft, setDraft] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    setMessages([]);
+    void invoke<SideChatState>("side_chat_history", { projectRoot })
+      .then((chat) => setMessages(chat.messages))
+      .catch(() => setMessages([]));
+    inputRef.current?.focus();
+  }, [projectRoot]);
+
+  useEffect(() => {
+    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
+  }, [messages, asking]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function ask() {
+    const text = draft.trim();
+    if (!text || asking) return;
+    setDraft("");
+    setError(null);
+    setAsking(true);
+    setMessages((prev) => [...prev, { from: "you", text }]);
+    try {
+      const chat = await invoke<SideChatState>("side_chat_ask", { projectRoot, text });
+      setMessages(chat.messages);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setAsking(false);
+    }
+  }
+
+  async function clear() {
+    await invoke("side_chat_clear", { projectRoot }).catch(() => undefined);
+    setMessages([]);
+  }
+
+  const lastAnswer = [...messages].reverse().find((m) => m.from === "side" && !m.isError);
+  const lastQuestion = [...messages].reverse().find((m) => m.from === "you");
+
+  return (
+    <aside className="side-chat" aria-label="Side chat">
+      <header className="side-chat-head">
+        <span className="side-chat-title">Side chat</span>
+        <span className="side-chat-spacer" />
+        {messages.length > 0 && (
+          <button className="ghost" onClick={() => void clear()} title="Forget this side conversation">
+            Clear
+          </button>
+        )}
+        <button className="ghost" onClick={onClose} aria-label="Close the side chat">
+          ×
+        </button>
+      </header>
+      <div className="side-chat-list" ref={listRef}>
+        {messages.length === 0 && !asking && (
+          <p className="side-chat-empty">Ask about the code, a file, an error, how something works. It reads the project but can’t change it, and the head agent isn’t involved.</p>
+        )}
+        {messages.map((message, i) => (
+          <div key={i} className={`side-chat-message ${message.from} ${message.isError ? "error" : ""}`}>
+            {message.text}
+          </div>
+        ))}
+        {asking && <div className="side-chat-message side pending">Looking…</div>}
+        {error && <div className="side-chat-message side error">{error}</div>}
+      </div>
+      {lastAnswer && lastQuestion && !asking && (
+        <button
+          className="link side-chat-handoff"
+          onClick={() =>
+            onHandOff(
+              `From the side chat. I asked: "${lastQuestion.text}"\n\nIt answered: ${lastAnswer.text}\n\nPlease take this on from here.`,
+            )
+          }
+        >
+          Hand this to the head agent
+        </button>
+      )}
+      <form
+        className="side-chat-ask"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void ask();
+        }}
+      >
+        <label htmlFor="side-chat-input" className="visually-hidden">
+          Ask the side chat
+        </label>
+        <textarea
+          id="side-chat-input"
+          ref={inputRef}
+          rows={2}
+          value={draft}
+          placeholder="Ask a quick question…"
+          onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !event.shiftKey) {
+              event.preventDefault();
+              void ask();
+            }
+          }}
+        />
+        <button type="submit" className="primary" disabled={!draft.trim() || asking}>
+          Ask
+        </button>
+      </form>
+    </aside>
+  );
+}

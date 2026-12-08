@@ -177,6 +177,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::projects::inspect_project,
+            commands::side_chat::side_chat_ask,
+            commands::side_chat::side_chat_history,
+            commands::side_chat::side_chat_clear,
             commands::projects::write_default_roles,
             commands::sessions::reopen_projects,
             commands::projects::make_first_commit,
