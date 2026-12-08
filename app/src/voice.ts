@@ -159,7 +159,7 @@ let playing: HTMLAudioElement | null = null;
 /** Which reply is being read; only the latest one reports that speaking ended. */
 let reading = 0;
 
-function stopSpeaking() {
+export function stopSpeaking() {
   playing?.pause();
   playing = null;
   if ("speechSynthesis" in window) window.speechSynthesis.cancel();

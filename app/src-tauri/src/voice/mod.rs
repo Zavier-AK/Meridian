@@ -198,6 +198,8 @@ pub struct Voice {
     /// The voice agent, started on first use and kept for follow-ups, with what it was
     /// started with.
     agent: tokio::sync::Mutex<Option<(String, voice::agent::VoiceAgent)>>,
+    /// The bar's Stop: cuts short a request the voice agent is answering.
+    stop_agent: tokio::sync::Notify,
     /// The voice browser: its own Chrome window.
     pub browser: Arc<BrowserClient>,
     /// The browser agent, kept between tasks so "now the second one" makes sense.
@@ -242,6 +244,7 @@ impl Voice {
             pending: std::sync::Mutex::new(None),
             apps: std::sync::Mutex::new(None),
             agent: tokio::sync::Mutex::new(None),
+            stop_agent: tokio::sync::Notify::new(),
             browser: BrowserClient::new(BrowserConfig::new(
                 BrowserConfig::bundled_script(),
                 harness_core::extensions::app_data_dir()
@@ -1421,7 +1424,25 @@ async fn ask_agent(
     }
     let mut slot = voice.agent.lock().await;
     let (_, agent) = slot.as_mut()?;
-    match agent.ask(text, snapshot, Duration::from_secs(120)).await {
+    let asked = tokio::select! {
+        answer = agent.ask(text, snapshot, Duration::from_secs(120)) => Some(answer),
+        _ = voice.stop_agent.notified() => None,
+    };
+    let Some(answer) = asked else {
+        // Stopped from the bar: the agent may still be mid-answer, so it is replaced.
+        if let Some((_, agent)) = slot.take() {
+            agent.shutdown().await;
+        }
+        return Some(Interpretation {
+            transcript: text.to_string(),
+            outcome: Outcome::Nothing,
+            source: voice::Source::Agent,
+            confidence: None,
+            laya_ms: None,
+            reply: None,
+        });
+    };
+    match answer {
         Ok(reply) => {
             let said = reply.text.trim_start_matches("Done:").trim().to_string();
             Some(Interpretation {
@@ -1819,9 +1840,54 @@ pub async fn voice_start(app: AppHandle) -> Result<(), String> {
     start(&app).await
 }
 
+/// The mic button ends listening and lets the last words finish. The bar's Stop
+/// (`cancel`) also drops what is still being worked out, cuts the agent's request short,
+/// and forgets any yes-or-no question, so nothing more happens.
 #[tauri::command]
-pub async fn voice_stop(app: AppHandle) -> Result<(), String> {
+pub async fn voice_stop(app: AppHandle, cancel: Option<bool>) -> Result<(), String> {
+    if cancel.unwrap_or(false) {
+        return cancel_all(&app).await;
+    }
     finish(&app).await
+}
+
+/// Stop at once: listening ends, the request in hand is dropped, and the voice agent is
+/// shut down if it was answering (the next request starts a fresh one).
+async fn cancel_all(app: &AppHandle) -> Result<(), String> {
+    let voice = app.state::<Voice>();
+    voice.held.store(false, Ordering::Relaxed);
+    if voice.handsfree.swap(false, Ordering::Relaxed) {
+        emit_mode(app);
+    }
+    voice.set_pending(None);
+    // A request already past listening is waiting on the agent: cut it short.
+    voice.stop_agent.notify_waiters();
+    #[cfg(feature = "voice")]
+    let stopped = {
+        let session = voice.session.lock().expect("not poisoned").take();
+        match session {
+            Some(Session { listener, worker }) => {
+                // Not awaited: the worker may be waiting minutes on the agent.
+                worker.abort();
+                tokio::task::spawn_blocking(move || listener.finish())
+                    .await
+                    .map_err(|e| e.to_string())
+                    .and_then(|r| r.map_err(|e| format!("{e:#}")))
+            }
+            None => Ok(()),
+        }
+    };
+    #[cfg(not(feature = "voice"))]
+    let stopped: Result<(), String> = Ok(());
+    // A request the worker dropped may still be running in the agent: replace it.
+    if voice.working.swap(false, Ordering::Relaxed) {
+        if let Some((_, agent)) = voice.agent.lock().await.take() {
+            agent.shutdown().await;
+        }
+    }
+    let _ = app.emit("voice://busy", false);
+    phase(app, "idle", None);
+    stopped
 }
 
 /// Answer the pending question by click.
