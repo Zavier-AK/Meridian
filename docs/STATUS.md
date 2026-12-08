@@ -1,6 +1,6 @@
 # Meridian (local-harness) — project status
 
-_Last updated: 8 November 2026_
+_Last updated: 8 December 2026_
 
 ## What this is
 
@@ -74,6 +74,90 @@ worker at a time), `none` (no filesystem).
 output can merge anything.
 
 ## Where it stands
+
+### Added since 8 November
+
+Everything here passed CI (format, clippy and tests for the engine and the Tauri shell,
+plus the frontend's typecheck and build) and was rendered headlessly where it has a UI.
+None of it has been used in the real macOS window yet unless it says so.
+
+- **Night shift, review-driven.** The default night is now *Work through tasks*: a list
+  of tasks, each built on the night's branch on top of the ones that passed, then checked
+  by `[verify]` commands and a reviewer (a different role from the one working). Findings
+  go back to the same worker, up to 1–6 rounds (3 by default). A task that passes is
+  stacked on the night's branch; one that runs out of rounds stays on its own branch,
+  marked needs you, with the last findings. The old metric loop is still there as
+  *Improve a score*, and the voice agent's `start_night_shift` starts that kind.
+  - Tested in the engine: a task that fails its check, is sent back and passes in round
+    two; a task still at medium risk ending as needs you, branch and findings kept;
+    config validation.
+  - Not run here: a task night with a real worker and reviewer.
+- **A moving ASCII background**, in six styles (Liquid by default, Tide, Current, Ripple,
+  Leaves, Sakura) or off, in the theme's accents or two colours of its own. Settings ›
+  Background sets style, intensity, speed and grain with a live preview; voice can set
+  it too. It draws in a worker on an `OffscreenCanvas` at 30 fps in front, 10 behind
+  another window, none while hidden, and one still frame with Reduce Motion. Panels and
+  bubbles were made near-solid so text stays readable.
+  - Tested: settings validation and round-trip, the voice keys; headlessly, the section
+    renders, styles repaint live, Save keeps them, and the page itself makes no draw calls.
+  - The first Mac build failed because `AsciiBackground.tsx` and `asciiBackground.ts`
+    are one file on a case-insensitive disk. The drawing code is now `asciiEngine.ts`,
+    and CI fails on any two paths that differ only in case.
+  - Not run here: the real WebKit view. The `OffscreenCanvas` path needs macOS 13.3+;
+    the page fallback has not been run in WebKit.
+- **Allow all.** A project can be trusted, so the head agent runs commands and edits
+  files there without asking. *Allow all* on a permission card turns it on (and allows
+  what's waiting); a switch under the autonomy dial turns it off. Trusted, the head agent
+  starts with `Bash`, `Edit` and `Write` approved, and requests from one already running
+  are allowed as they arrive. The flag sits in `.harness/allowed-tools.json`.
+  - Fixed alongside it: a builder started in the background could ask after the head
+    agent's turn ended, and its card lapsed with no buttons, leaving it stuck. Cards now
+    lapse only when the head agent's process exits.
+  - Tested: trust and remembered rules kept independently; headlessly, the card's three
+    buttons and the switch call the right commands.
+  - Not run here: a live `claude` under Allow all.
+- **One slim title bar.** The pane tabs (Chat, Plan, Night, Preview, Flow and plugin
+  tabs) moved into a 42px title bar after the project name, and the separate tab row is
+  gone. New conversation is a + at the end of the tabs. The side panel folds to nothing,
+  with its toggle (and the running and waiting counts) at the end of the bar. Region
+  borders are a faint hairline. Merged after headless renders only; there is less empty
+  bar to drag the window by, and that is still open.
+- **Home chat.** Meridian opens straight into a home folder (`~/Documents/Meridian Home`
+  by default, set in Settings), created with git and the default fleet the first time.
+  At launch it also reopens the projects that were open, suspended, and brings the one
+  in front back with its conversation (`open-projects.json` in the app's data folder).
+  Tested in the Tauri shell and with a headless relaunch against a stubbed backend.
+- **Conversations.** New conversation starts the head agent fresh; the earlier
+  conversation stays in the chat above a divider. Messages typed while it works queue
+  above the box and go as one when the turn ends. A head agent whose process dies is
+  restarted on the same conversation (left off if it dies again within a minute). It now
+  defaults to the `sonnet` alias, which the CLI resolves to the newest Sonnet; before, it
+  ran on the CLI's own default, which could be Haiku.
+- **Workers and review.**
+  - Background workers report back to the head agent when they finish, and worker
+    results are capped before they reach its context.
+  - Work waiting for review, its checks and workers' transcripts come back after a
+    restart. Landed `harness/` branches and day-old verification checkouts are tidied at
+    session start; worker worktrees are never touched.
+  - Checks run on the branch merged with the current checkout, not the branch alone, and
+    a change whose checkout moved is checked again before it lands by itself. A branch
+    that no longer merges fails a Merge check, and *Resolve the conflict* has the worker
+    merge and fix it; leftover markers are backed out.
+  - The head agent can send a change back to its own worker (`revise`, refused under Ask,
+    two per change).
+  - Plan steps get earlier steps' reports and files; a failed step can be retried.
+  - Workers get the project's note and up to three notes matching their task.
+  - Not run with real CLIs: the head agent calling `revise`, a worker resolving a real
+    conflict, and the chat queue during a real turn. The mock worker covers the engine side.
+- **Limits and checks in the app.** The fleet drawer edits Checks before merge and
+  Limits (workers at once, 4 by default; minutes per worker, 90; an optional five-hour
+  token budget per project). Saving rewrites only `[verify]` and `[limits]` in
+  `roles.toml`, comments kept.
+- **Needs you.** A title-bar button, shown only when something is waiting, lists it all
+  and goes to each.
+- **Fixes.** Pasting images works (the CSP had no `img-src`); role warnings left the chat;
+  the Open a project dialog closes; long synchronous `delegate` calls are no longer
+  dropped after five quiet minutes; streaming no longer re-parses every earlier message.
 
 ### Working and verified
 
@@ -171,8 +255,8 @@ output can merge anything.
   still sent the OpenRouter key. Not checked against openrouter.ai itself (unreachable
   from the build machine), so real models' tool use is untested.
 
-- **275 engine tests** (297 including the separate Tauri shell workspace), no network or
-  CLI login required.
+- **369 engine tests** (406 including the separate Tauri shell workspace), no network or
+  CLI login required. CI runs them on every pull request and on main.
 - **Orchestrator** — live end-to-end against the real `claude` CLI: it called `list_roles`,
   then `delegate`, a worker wrote into its worktree, and it correctly reported the work as
   pending review rather than landed.
@@ -323,7 +407,7 @@ output can merge anything.
     and speed;
   - real Whisper accuracy;
   - the microphone, the global hotkey, Metal, and spoken replies.
-- **Night shift** — live against the real CLI, with a haiku builder on a toy project
+- **Night shift (Improve a score)** — live against the real CLI, with a haiku builder on a toy project
   (score: distinct lines in a file; guard: no line over 20 characters):
   - the starting point scored 2;
   - experiment 1 was kept at 13, and experiment 2 built on it and was kept at 21;
@@ -360,9 +444,12 @@ output can merge anything.
 
 ### Not yet verified
 
-- **Codex backend.** The CLI is not installed. Its event parsing is covered only by unit
-  tests over recorded output shapes; its vocabulary has shifted between releases, so the
-  first real run is where that gets confirmed.
+- **Codex backend.** Codex was not installed on the Mac when this was last checked, and
+  nothing has run through it since. Its event parsing is covered only by unit tests over
+  recorded output shapes; its vocabulary has shifted between releases, so the first real
+  run is where that gets confirmed.
+- **The title bar, Allow all and the ASCII background on the Mac.** See above: all three
+  were merged on headless renders and tests alone.
 - **A real multi-step task.** Everything so far has been one delegation deep.
 - **Rate-limit shedding.** The code path exists and is unit-tested; it has never fired
   against an actual rate limit.
@@ -389,14 +476,21 @@ output can merge anything.
   their next task.
 - **Diff drawer shows the current diff, not a history** of earlier ones. The chat itself
   is restored on restart and on switching projects.
+- **No sandbox for agents' commands.** Claude Code's sandbox was tried and backed out: in
+  a real `claude -p` run on Linux, with `failIfUnavailable` set, a command still wrote
+  outside the project. An opt-in that silently doesn't apply is worse than none.
+- **Workers can't ask the person anything.** That needs workers to be long-lived
+  processes like the head agent.
+- **`engine.rs` (3.9k lines) and the app's `lib.rs` (3k) are due a split**, put off from
+  the November review.
 
 ## Environment
 
 | Piece | State |
 |---|---|
 | MacBook Pro M5 Pro | Primary machine |
-| Claude Pro | Working — `architect` and `builder` roles are live |
-| ChatGPT Plus | Codex CLI **not yet installed** — 3 roles blocked on it |
+| Claude Pro | Working — the head agent, `architect` and `builder` are live |
+| ChatGPT Plus | Codex CLI **not installed** as of the last check — `reviewer`, `local_builder` and `tester` are blocked on it, and so is `builder`'s fallback when Claude is rate-limited |
 | LM Studio | Running and verified with `qwen/qwen3-coder-30b` on `:1234`. Heavy on the host; turn limits kept deliberately low |
 | Rust, Node | Installed and working |
 
@@ -404,10 +498,12 @@ output can merge anything.
 
 In the order that unblocks the most.
 
-1. **Install Codex when ready** (`codex login`). This unlocks three roles at once: `reviewer` for
-   second opinions on ChatGPT Plus, and `local_builder` / `tester` which turn the local
-   Qwen into a *real* agent with tools and its own worktree. Biggest single unlock
-   available.
+1. **Install Codex when ready** (`npm i -g @openai/codex`, then `codex login`). This
+   unlocks three roles at once: `reviewer` for second opinions on ChatGPT Plus, and
+   `local_builder` / `tester`, which turn the local Qwen into a *real* agent with tools
+   and its own worktree. It also gives `builder` its fallback (`local_builder`) when the
+   Claude window runs out. Until then, a review night or `[verify]` reviewer has to be a
+   Claude role such as `architect`. Biggest single unlock available.
 2. **Run a real task through `chat`.** The untested question is behavioural, not
    mechanical: does the head agent actually delegate sensibly, or try to do the work
    itself? Nothing in the test suite can answer that.
@@ -431,9 +527,13 @@ In the order that unblocks the most.
    "…then remind me…"). For the browser: `npm install` in `app/voice-sidecar`, sign in to
    Gmail and Amazon in its window (Settings › Voice), fill in About you, then try a real
    web task and an email. Note where it stalls or asks too often.
-11. **Run a night shift on something real** with a score you trust: a benchmark, a
-   bundle size, a test count. Start with a few experiments and read the report before
-   giving it a whole night.
+11. **Run a night shift on something real.** Start with *Work through tasks*: three or
+   four small tasks and a reviewer, and read the morning report before giving it a whole
+   night. *Improve a score* needs a score you trust: a benchmark, a bundle size, a test
+   count.
+12. **Try the slim title bar, Allow all and the backgrounds on the Mac.** Check that the
+   window still drags easily, that a trusted project stops asking (and the switch brings
+   the cards back), and that the background stays smooth and out of the way of text.
 
 ## Risks worth tracking
 
