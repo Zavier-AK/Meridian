@@ -465,7 +465,7 @@ impl Harness {
             bail!(
                 "this project's budget is spent: {spent} of {budget} tokens in the last five \
                  hours (limits.budget_tokens_5h). No new workers start until older usage ages \
-                 out of the window, or the person raises the limit under Change fleet › Limits"
+                 out of the window, or the person raises the limit under Settings › Build › Limits"
             );
         }
         Ok(())

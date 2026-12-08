@@ -119,7 +119,7 @@ impl NightConfig {
                 }
                 let reviewer = self.reviewer_role(registry).context(
                     "a review night needs a reviewer: choose one, or set a reviewer under \
-                     Change fleet › Checks before merge",
+                     Settings › Build › Checks before merge",
                 )?;
                 registry.get(&reviewer)?;
                 if reviewer == self.role {

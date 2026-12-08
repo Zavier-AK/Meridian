@@ -8,7 +8,6 @@ import ChangesPanel from "./ChangesPanel";
 import FlowView from "./FlowView";
 import SignInPanel from "./SignInPanel";
 import DiffDrawer from "./DiffDrawer";
-import FleetDrawer from "./FleetDrawer";
 import ProjectRail, { type AppView } from "./ProjectRail";
 import GitHubView, { BranchIcon, tracking } from "./GitHubView";
 import LimitsPanel from "./LimitsPanel";
@@ -93,7 +92,6 @@ export default function App() {
   const voiceHandlers = useRef<VoiceHandlers | null>(null);
   /** The plan on the board: the one under review or running, else the last one. */
   const [plan, setPlan] = useState<Plan | null>(null);
-  const [fleetOpen, setFleetOpen] = useState(false);
   const [projects, setProjects] = useState<ProjectView[]>([]);
   const [switching, setSwitching] = useState(false);
   const [adding, setAdding] = useState(false);
@@ -362,7 +360,7 @@ export default function App() {
             {
               kind: "notice",
               tone: "warn",
-              text: "Nothing checks changes in this project yet, so nothing will land by itself. Add a test command or a reviewer under Change fleet › Checks before merge.",
+              text: "Nothing checks changes in this project yet, so nothing will land by itself. Add a test command or a reviewer in Settings, under Build.",
             },
           ]);
         }
@@ -437,7 +435,6 @@ export default function App() {
         setFlows([]);
         setSelectedWorker(null);
         setBusy(false);
-        setFleetOpen(false);
         setSession(info);
         await refreshProjects();
       } catch (err) {
@@ -748,7 +745,7 @@ export default function App() {
   // this covers Esc from anywhere else, and project navigation.
   useEffect(() => {
     if (!session) return;
-    const overlayOpen = Boolean(selectedWorker) || fleetOpen || adding || limitsOpen;
+    const overlayOpen = Boolean(selectedWorker) || adding || limitsOpen;
 
     function onKey(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
@@ -922,7 +919,7 @@ export default function App() {
         {
           kind: "notice",
           tone: "warn",
-          text: "No role in the fleet can run right now, so nothing can be delegated. The workers panel says why for each; Change fleet fixes it.",
+          text: "No role in the fleet can run right now, so nothing can be delegated. Settings, under Build, says why for each and fixes it.",
         },
       ]);
     } else {
@@ -939,11 +936,13 @@ export default function App() {
         setView(pane);
       } else if (pane === "projects") {
         setAdding(true);
-      } else if (pane === "fleet" || pane === "limits") {
+      } else if (pane === "fleet") {
+        // Models per role live in Settings now, under Build.
+        setView("settings");
+      } else if (pane === "limits") {
         if (!session) throw new Error("no project is open");
         setView("session");
-        if (pane === "fleet") setFleetOpen(true);
-        else setLimitsOpen(true);
+        setLimitsOpen(true);
       } else {
         setView("session");
         setActivePane(pane);
@@ -1456,6 +1455,16 @@ export default function App() {
                 setVoiceOn(saved.voice.enabled);
               }}
               onClose={() => setView("session")}
+              project={
+                session.home
+                  ? null
+                  : {
+                      root: session.project_root,
+                      name: session.project_root.split("/").filter(Boolean).pop() ?? session.project_root,
+                      backends: session.backends,
+                      onRolesChanged: (roles) => setSession((current) => (current ? { ...current, roles } : current)),
+                    }
+              }
             />
           )}
           {/* The session stays mounted underneath, so a half-typed message survives. */}
@@ -1596,11 +1605,8 @@ export default function App() {
         </main>
         <WorkerRail
           workers={workerList}
-          roles={session.roles}
-          backends={session.backends}
           selected={selectedWorker}
           onSelect={setSelectedWorker}
-          onChangeFleet={() => setFleetOpen(true)}
           onStopWorker={(id) => void stopWorker(id)}
           onDecide={(id, approve, text) => void decide(id, approve, text)}
           collapsed={railCollapsed}
@@ -1642,16 +1648,6 @@ export default function App() {
             />
           </div>
         </div>
-      )}
-
-      {fleetOpen && (
-        <FleetDrawer
-          projectRoot={session.project_root}
-          onClose={() => setFleetOpen(false)}
-          onRolesChanged={(roles) =>
-            setSession((current) => (current ? { ...current, roles } : current))
-          }
-        />
       )}
 
       {sideOpen && (

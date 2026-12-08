@@ -174,7 +174,7 @@ async fn probe_server(root: &str, label: &str, model: Option<&str>) -> Availabil
     match crate::detection::list_models(&format!("{root}/v1")).await {
         Ok(models) if !models.is_empty() && !models.iter().any(|m| same_model(&m.id, model)) => {
             Availability::no(format!(
-                "{label} is running but has no model `{model}` — load it, or pick one it has in Change fleet"
+                "{label} is running but has no model `{model}` — load it, or pick one it has in Settings › Build"
             ))
         }
         _ => alive,
@@ -402,7 +402,7 @@ mod tests {
         assert!(!result.available);
         let reason = result.reason.unwrap();
         assert!(
-            reason.contains("gemma4:12b") && reason.contains("Change fleet"),
+            reason.contains("gemma4:12b") && reason.contains("Settings › Build"),
             "{reason}"
         );
     }

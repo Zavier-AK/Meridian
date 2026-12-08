@@ -270,7 +270,7 @@ agent's beside its model in the chat box, so a change that makes it grow is visi
 
 ## Verification before merge
 
-Set it up from the app: **Change fleet › Checks before merge** takes the commands, a
+Set it up from the app: **Settings › Build › Checks before merge** takes the commands, a
 reviewer, a second opinion and the time per command, and **Limits** takes how many workers
 run at once and for how long. Saving writes `[verify]` and `[limits]` in `roles.toml`,
 leaving the rest of the file as it was. Choosing *Land safe* or *Land most* with no checks
@@ -522,7 +522,7 @@ You give it:
 - **a list of tasks**, one per line ("add keyboard shortcuts to the week view", "cover
   the date parser with tests");
 - optionally **an aim** for the night, which every task is told;
-- **a reviewer**: another role, or the project's reviewer from **Change fleet › Checks
+- **a reviewer**: another role, or the project's reviewer from **Settings › Build › Checks
   before merge**. It has to be a different role from the one doing the work;
 - **rounds per task** (1 to 6, default 3), and a role and a budget in hours.
 
@@ -1087,7 +1087,7 @@ put a role there.
 - add the models you want to offer roles. The box searches OpenRouter's catalog and shows
   each model's price and whether it supports tool use.
 
-Then **Change fleet** offers those models to your roles.
+Then **Settings › Build** offers those models to your roles.
 
 The key is stored in Meridian's data folder, readable by your user only, and is given to
 OpenRouter roles alone. Every other agent has `OPENROUTER_API_KEY` stripped from its

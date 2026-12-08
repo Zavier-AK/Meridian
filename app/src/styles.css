@@ -649,7 +649,8 @@ button.link {
   color: var(--accent); font-size: 12px; cursor: pointer;
 }
 button.link:hover { color: var(--accent-strong); }
-.fleet-drawer .fleet-setup { margin-top: 12px; }
+.settings-section .fleet-setup { margin-top: 12px; }
+.settings-backends { margin: 4px 0 8px; }
 
 .main-pane.switching { opacity: 0.5; pointer-events: none; }
 .add-project {
