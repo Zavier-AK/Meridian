@@ -1,0 +1,632 @@
+//! Opening, reopening, focusing and closing projects, and restarting a project's head agent.
+
+use crate::commands::extensions::load_extras;
+use crate::commands::projects::roles_file;
+use crate::events::forward_events;
+use crate::{hook_command, AppState, Head, Session};
+use crate::{open_projects, settings};
+use harness_core::engine::Harness;
+use harness_core::isolation::Workspaces;
+use harness_core::orchestrator::Orchestrator;
+use harness_core::roles::RoleRegistry;
+use harness_core::store::Store;
+use harness_core::DetectedBackend;
+use serde::Serialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+
+#[derive(Serialize)]
+pub struct SessionInfo {
+    session_id: String,
+    project_root: String,
+    mcp_url: String,
+    roles: Vec<RoleView>,
+    backends: Vec<DetectedBackend>,
+    resumed_head_session: bool,
+    /// The home folder Meridian opens at launch, rather than one of the person's projects.
+    home: bool,
+}
+
+/// One open project, as the switcher sees it.
+#[derive(Serialize)]
+pub struct ProjectView {
+    project_root: String,
+    name: String,
+    active: bool,
+    /// Whether its head agent is up. A suspended project costs nothing until reopened.
+    live: bool,
+    running_workers: usize,
+    pending_merges: usize,
+    home: bool,
+}
+
+#[derive(Serialize)]
+pub struct RoleView {
+    pub(crate) name: String,
+    pub(crate) provider: String,
+    pub(crate) model: Option<String>,
+    isolation: String,
+    pub(crate) can_edit_files: bool,
+    brief: Option<String>,
+    pub(crate) available: bool,
+    unavailable_reason: Option<String>,
+}
+
+#[tauri::command]
+pub(crate) async fn start_session(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_root: String,
+    roles_path: Option<String>,
+    model: Option<String>,
+) -> Result<SessionInfo, String> {
+    let info = open_session(&app, &state, project_root, roles_path, model, true).await?;
+    remember_open_projects(&state).await;
+    Ok(info)
+}
+
+/// Open a project. Live, it starts its head agent and comes to the front. Otherwise it
+/// opens suspended, behind the one in front: its engine, workers and history are ready,
+/// with no agent process until it's focused. That's how projects come back at launch.
+async fn open_session(
+    app: &AppHandle,
+    state: &AppState,
+    project_root: String,
+    roles_path: Option<String>,
+    model: Option<String>,
+    live: bool,
+) -> Result<SessionInfo, String> {
+    let key = project_key(&project_root);
+
+    // Already open: bring it to the front, waking its head agent if it was suspended.
+    {
+        let mut projects = state.projects.lock().await;
+        if let Some(session) = projects.get_mut(&key) {
+            if !live {
+                return Ok(describe(&key, session).await);
+            }
+            if !session.is_live() {
+                relaunch_head(app, &key, session).await?;
+            }
+            let info = describe(&key, session).await;
+            drop(projects);
+            *state.active.lock().await = Some(key);
+            return Ok(info);
+        }
+    }
+
+    let project = PathBuf::from(&project_root);
+    let roles_file = roles_file(&project_root, roles_path);
+    let model = model.or_else(|| settings::load().default_model);
+
+    if !roles_file.is_file() {
+        return Err(format!("no roles.toml in {}", project.display()));
+    }
+    let registry = RoleRegistry::load(&roles_file).map_err(|e| format!("{e:#}"))?;
+
+    // The session database lives beside the project, so history survives app restarts.
+    let db_path = project.join(".harness").join("sessions.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).map_err(|e| e.to_string())?;
+    let store = Store::open(&db_path).map_err(|e| format!("{e:#}"))?;
+    let resume_session_id = store
+        .latest_orchestrator_backend_session(&key)
+        .map_err(|e| format!("{e:#}"))?;
+
+    let session_id = format!(
+        "s-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos()
+    );
+    store
+        .create_session(&session_id, None, &key)
+        .map_err(|e| format!("{e:#}"))?;
+
+    let (tx, worker_events) = tokio::sync::mpsc::unbounded_channel();
+    let workspaces = Workspaces::with_setup(project.clone(), registry.worktree.clone());
+    // Worker worktrees live under the project; keep them out of its `git status`.
+    if let Err(error) = workspaces.ensure_git_exclude().await {
+        tracing::warn!("could not update .git/info/exclude: {error:#}");
+    }
+    let harness = Arc::new(Harness::new(
+        registry,
+        workspaces,
+        store,
+        session_id.clone(),
+        tx,
+    ));
+    load_extras(&harness).await;
+    // Work an earlier run left on its branches comes back to the rail and the reviews.
+    match harness.restore().await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!("restored {n} worker(s) from earlier sessions"),
+        Err(error) => tracing::warn!("could not restore earlier workers: {error:#}"),
+    }
+    // Then tidy what earlier runs left: branches already in the checkout, old checkouts.
+    match harness.sweep().await {
+        Ok((0, 0)) => {}
+        Ok((branches, checkouts)) => {
+            tracing::info!("tidied {branches} merged branch(es) and {checkouts} old checkout(s)")
+        }
+        Err(error) => tracing::warn!("could not tidy old branches: {error:#}"),
+    }
+    harness.set_notes(settings::load().notes.notes()).await;
+    harness
+        .set_autonomy(harness_core::autonomy::load(&project))
+        .await;
+
+    // Worker and orchestrator streams are separate; the UI keys them apart by run id, and
+    // by project now that several can be open at once.
+    forward_events(
+        app.clone(),
+        Arc::clone(&harness),
+        key.clone(),
+        worker_events,
+    );
+    let (head, mcp_url, resumed_head_session) = if live {
+        let (orchestrator, orchestrator_events) = Orchestrator::start(
+            Arc::clone(&harness),
+            &project,
+            model.clone(),
+            Some(settings::load().max_turns),
+            resume_session_id,
+            hook_command(),
+        )
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+        let resumed = orchestrator.resumed_backend_session();
+        let url = orchestrator.mcp_url();
+        forward_events(
+            app.clone(),
+            Arc::clone(&harness),
+            key.clone(),
+            orchestrator_events,
+        );
+        (Head::Live(Box::new(orchestrator)), url, resumed)
+    } else {
+        // Focusing it later resumes the same conversation (`relaunch_head`).
+        (Head::Suspended, String::new(), false)
+    };
+
+    let info = SessionInfo {
+        session_id,
+        project_root: key.clone(),
+        mcp_url,
+        backends: harness_core::detection::detect_backends().await,
+        resumed_head_session,
+        home: harness_core::orchestrator::is_home(&project),
+        roles: harness
+            .list_roles_probed()
+            .await
+            .into_iter()
+            .map(|r| RoleView {
+                name: r.name,
+                provider: r.provider,
+                model: r.model,
+                isolation: r.isolation,
+                can_edit_files: r.can_edit_files,
+                brief: r.brief,
+                available: r.available.unwrap_or(true),
+                unavailable_reason: r.unavailable_reason,
+            })
+            .collect(),
+    };
+
+    state.projects.lock().await.insert(
+        key.clone(),
+        Session {
+            harness,
+            head,
+            head_started: std::time::Instant::now(),
+            project_root: project,
+            roles_file,
+            model: model.clone(),
+        },
+    );
+    if live {
+        *state.active.lock().await = Some(key);
+    }
+    Ok(info)
+}
+
+/// Keep which projects are open, and which is in front, for the next launch.
+async fn remember_open_projects(state: &AppState) {
+    let Some(path) = open_projects::path() else {
+        return;
+    };
+    let open: Vec<String> = state
+        .projects
+        .lock()
+        .await
+        .iter()
+        .filter(|(_, session)| !harness_core::orchestrator::is_home(&session.project_root))
+        .map(|(key, _)| key.clone())
+        .collect();
+    let active = state.active.lock().await.clone();
+    let remembered = open_projects::load_from(&path).updated(&open, active);
+    if let Err(error) = open_projects::save_to(&path, &remembered) {
+        tracing::warn!("could not remember the open projects: {error}");
+    }
+}
+
+/// Put back the projects that were open last time, suspended, and say which was in front
+/// (if it was a project and it opened), for the window to bring forward.
+///
+/// A project whose folder is gone, or that won't open, is skipped rather than failing the
+/// launch; it's forgotten the next time the list is saved.
+#[tauri::command]
+pub(crate) async fn reopen_projects(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let Some(path) = open_projects::path() else {
+        return Ok(None);
+    };
+    let remembered = open_projects::load_from(&path);
+    for root in &remembered.projects {
+        if !PathBuf::from(root).is_dir() {
+            continue;
+        }
+        if let Err(error) = open_session(&app, &state, root.clone(), None, None, false).await {
+            tracing::warn!("could not reopen {root}: {error}");
+        }
+    }
+    let projects = state.projects.lock().await;
+    Ok(remembered.active.filter(|key| projects.contains_key(key)))
+}
+
+/// A `SessionInfo` for a project that is already open.
+async fn describe(key: &str, session: &Session) -> SessionInfo {
+    SessionInfo {
+        session_id: session.harness.session_id().to_string(),
+        project_root: key.to_string(),
+        mcp_url: match &session.head {
+            Head::Live(orchestrator) => orchestrator.mcp_url(),
+            Head::Suspended => String::new(),
+        },
+        backends: harness_core::detection::detect_backends().await,
+        // True only of a fresh start; re-focusing an open project is not a resume.
+        resumed_head_session: false,
+        home: harness_core::orchestrator::is_home(&session.project_root),
+        roles: session
+            .harness
+            .list_roles_probed()
+            .await
+            .into_iter()
+            .map(|r| RoleView {
+                name: r.name,
+                provider: r.provider,
+                model: r.model,
+                isolation: r.isolation,
+                can_edit_files: r.can_edit_files,
+                brief: r.brief,
+                available: r.available.unwrap_or(true),
+                unavailable_reason: r.unavailable_reason,
+            })
+            .collect(),
+    }
+}
+
+/// Canonical key for a project path. Canonicalized so the same project reached by two
+/// spellings is one entry rather than two competing sessions over the same worktrees.
+pub(crate) fn project_key(path: &str) -> String {
+    let path = PathBuf::from(path);
+    path.canonicalize().unwrap_or(path).display().to_string()
+}
+
+/// Which project a command is about: the one it names, or the one in front.
+pub(crate) async fn key_for(state: &AppState, project: Option<String>) -> Result<String, String> {
+    match project {
+        Some(path) => Ok(project_key(&path)),
+        None => state
+            .active
+            .lock()
+            .await
+            .clone()
+            .ok_or_else(|| "no project is open".to_string()),
+    }
+}
+
+/// The running session's fleet, re-probed.
+///
+/// `SessionInfo.roles` is a snapshot from session start; once a role can be reassigned
+/// mid-session the UI needs to re-read it rather than trust that snapshot.
+#[tauri::command]
+pub(crate) async fn session_roles(
+    state: State<'_, AppState>,
+    project: Option<String>,
+) -> Result<Vec<RoleView>, String> {
+    let key = key_for(&state, project).await?;
+    let projects = state.projects.lock().await;
+    let session = projects.get(&key).ok_or("no session for that project")?;
+    Ok(session
+        .harness
+        .list_roles_probed()
+        .await
+        .into_iter()
+        .map(|r| RoleView {
+            name: r.name,
+            provider: r.provider,
+            model: r.model,
+            isolation: r.isolation,
+            can_edit_files: r.can_edit_files,
+            brief: r.brief,
+            available: r.available.unwrap_or(true),
+            unavailable_reason: r.unavailable_reason,
+        })
+        .collect())
+}
+
+/// The session's engine, cloned out of the lock so a slow call (a push, a pull request)
+/// doesn't hold up everything else.
+pub(crate) async fn harness_for(
+    state: &AppState,
+    project: Option<String>,
+) -> Result<Arc<Harness>, String> {
+    let key = key_for(state, project).await?;
+    let projects = state.projects.lock().await;
+    let session = projects.get(&key).ok_or("no session for that project")?;
+    Ok(Arc::clone(&session.harness))
+}
+
+/// Restart the head agent's Claude process, carrying on the same conversation. A process
+/// that has been up for hours can hold a sign-in token another Claude process has since
+/// refreshed; a fresh one reads the current sign-in.
+#[tauri::command]
+pub(crate) async fn reconnect_head(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project: Option<String>,
+) -> Result<(), String> {
+    let key = key_for(&state, project).await?;
+    let mut projects = state.projects.lock().await;
+    let session = projects
+        .get_mut(&key)
+        .ok_or("no session for that project")?;
+    relaunch_head(&app, &key, session).await
+}
+
+/// Start the head agent's conversation over: a fresh one, which a restart won't undo.
+/// Workers, reviews waiting and notes stay as they are.
+#[tauri::command]
+pub(crate) async fn new_conversation(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project: Option<String>,
+) -> Result<(), String> {
+    let key = key_for(&state, project).await?;
+    let mut projects = state.projects.lock().await;
+    let session = projects
+        .get_mut(&key)
+        .ok_or("no session for that project")?;
+    session
+        .harness
+        .start_new_conversation()
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    relaunch_head(&app, &key, session).await
+}
+
+/// Shut the head agent down if it is up, and start it again on the same conversation.
+async fn relaunch_head(app: &AppHandle, key: &str, session: &mut Session) -> Result<(), String> {
+    if let Head::Live(orchestrator) = std::mem::replace(&mut session.head, Head::Suspended) {
+        if let Err(error) = orchestrator.shutdown().await {
+            tracing::warn!("head agent did not shut down cleanly: {error:#}");
+        }
+    }
+    load_extras(&session.harness).await;
+    let resume = session
+        .harness
+        .resumable_backend_session()
+        .await
+        .map_err(|e| format!("{e:#}"))?;
+    let (orchestrator, events) = Orchestrator::start(
+        Arc::clone(&session.harness),
+        &session.project_root,
+        session.model.clone(),
+        Some(settings::load().max_turns),
+        resume,
+        hook_command(),
+    )
+    .await
+    .map_err(|e| format!("{e:#}"))?;
+    forward_events(
+        app.clone(),
+        Arc::clone(&session.harness),
+        key.to_string(),
+        events,
+    );
+    session.head = Head::Live(Box::new(orchestrator));
+    session.head_started = std::time::Instant::now();
+    Ok(())
+}
+
+/// A head agent shorter-lived than this that dies is not restarted again by itself.
+const HEAD_RESTART_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The head agent's process ended on its own. Start it again on the same conversation,
+/// once: one that dies again right after starting is left for the person, with a notice
+/// saying so, rather than restarted in a loop. Returns what to tell the person.
+pub(crate) async fn head_exited(app: &AppHandle, project: &str) -> String {
+    let state = app.state::<AppState>();
+    let mut projects = state.projects.lock().await;
+    let Some(session) = projects.get_mut(project) else {
+        return String::new();
+    };
+    // Only the head agent that is meant to be up: one shut down on purpose, or already
+    // replaced by a fresh one, is nothing to recover.
+    let Head::Live(orchestrator) = &mut session.head else {
+        return String::new();
+    };
+    if !orchestrator.has_exited() {
+        return String::new();
+    }
+    if session.head_started.elapsed() < HEAD_RESTART_GRACE {
+        session.head = Head::Suspended;
+        return "The head agent stopped again just after starting, so Meridian left it off. \
+                Check that `claude` runs in a terminal, then use Reconnect in Settings › \
+                Claude sign-in."
+            .into();
+    }
+    match relaunch_head(app, project, session).await {
+        Ok(()) => "The head agent stopped unexpectedly. Meridian restarted it on the same \
+                   conversation; whatever it was doing when it stopped did not finish, so ask \
+                   again if it matters."
+            .into(),
+        Err(error) => {
+            format!("The head agent stopped unexpectedly and could not be restarted: {error}")
+        }
+    }
+}
+
+/// Every open project, for the switcher.
+///
+/// The most-reported failure with tools like this is losing track of work — a session
+/// left running in a project nobody is looking at. So this reports every project's live
+/// worker counts, not just the one in front.
+#[tauri::command]
+pub(crate) async fn list_projects(state: State<'_, AppState>) -> Result<Vec<ProjectView>, String> {
+    let active = state.active.lock().await.clone();
+    let projects = state.projects.lock().await;
+
+    let mut out = Vec::new();
+    for (key, session) in projects.iter() {
+        let workers = session.harness.workers().await;
+        let home = harness_core::orchestrator::is_home(&session.project_root);
+        out.push(ProjectView {
+            project_root: key.clone(),
+            name: if home {
+                "Home".to_string()
+            } else {
+                PathBuf::from(key)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().to_string())
+                    .unwrap_or_else(|| key.clone())
+            },
+            active: active.as_deref() == Some(key.as_str()),
+            live: session.is_live(),
+            running_workers: workers.iter().filter(|w| !w.status.is_terminal()).count(),
+            pending_merges: session.harness.pending_merges().await.len(),
+            home,
+        });
+    }
+    // Home first, then projects by name.
+    out.sort_by(|a, b| b.home.cmp(&a.home).then_with(|| a.name.cmp(&b.name)));
+    Ok(out)
+}
+
+/// Bring a project to the front, suspending the one being left.
+///
+/// A project only suspends once its workers have settled: shutting the head agent down
+/// while a worker is still running would strand the result nobody is left to report.
+#[tauri::command]
+pub(crate) async fn focus_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project: String,
+) -> Result<SessionInfo, String> {
+    let key = project_key(&project);
+    let previous = state.active.lock().await.clone();
+
+    let mut projects = state.projects.lock().await;
+    if !projects.contains_key(&key) {
+        return Err("that project is not open".into());
+    }
+
+    if let Some(previous) = previous.filter(|previous| previous != &key) {
+        if let Some(leaving) = projects.get_mut(&previous) {
+            leaving.suspend().await;
+        }
+    }
+
+    let session = projects.get_mut(&key).ok_or("that project is not open")?;
+    if !session.is_live() {
+        relaunch_head(&app, &key, session).await?;
+    }
+
+    let info = describe(&key, session).await;
+    drop(projects);
+    *state.active.lock().await = Some(key);
+    remember_open_projects(&state).await;
+    Ok(info)
+}
+
+/// Close a project: shut its head agent down and forget it. Worktrees, branches and its
+/// database stay on disk, so reopening it resumes rather than restarts.
+#[tauri::command]
+pub(crate) async fn close_project(
+    state: State<'_, AppState>,
+    project: Option<String>,
+) -> Result<(), String> {
+    let key = key_for(&state, project).await?;
+    shut_project(&state, &key).await?;
+    remember_open_projects(&state).await;
+    Ok(())
+}
+
+/// Shut a project down and forget it, without touching what the next launch reopens.
+async fn shut_project(state: &AppState, key: &str) -> Result<(), String> {
+    let key = key.to_string();
+
+    let mut projects = state.projects.lock().await;
+    let Some(mut session) = projects.remove(&key) else {
+        return Ok(());
+    };
+    // A night shift is not left running where nobody can see or stop it. What it kept
+    // stays on its branch.
+    session.harness.stop_night().await;
+    if let Head::Live(orchestrator) = std::mem::replace(&mut session.head, Head::Suspended) {
+        orchestrator
+            .shutdown()
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+    }
+    drop(projects);
+
+    let mut active = state.active.lock().await;
+    if active.as_deref() == Some(key.as_str()) {
+        *active = None;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn stop_session(state: State<'_, AppState>) -> Result<(), String> {
+    let keys: Vec<String> = state.projects.lock().await.keys().cloned().collect();
+    for key in keys {
+        shut_project(&state, &key).await?;
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_project_is_keyed_by_its_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("nested")).unwrap();
+
+        let direct = project_key(&root.join("nested").display().to_string());
+        let roundabout = project_key(&root.join("nested/../nested").display().to_string());
+
+        // Two spellings of one project must not open two sessions racing over the same
+        // worktrees and the same database.
+        assert_eq!(direct, roundabout);
+    }
+
+    #[test]
+    fn an_unopenable_path_still_produces_a_stable_key() {
+        // Canonicalize fails on a path that does not exist. The key still has to be
+        // deterministic, or the error surfaced to the user changes between calls.
+        let key = project_key("/definitely/not/here");
+        assert_eq!(key, project_key("/definitely/not/here"));
+        assert!(key.contains("not/here"));
+    }
+}

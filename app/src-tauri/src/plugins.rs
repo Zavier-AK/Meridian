@@ -13,7 +13,8 @@ use std::sync::{LazyLock, Mutex};
 use tauri::http::{Request, Response};
 use tauri::{AppHandle, Emitter, State};
 
-use super::{harness_for, AppState};
+use crate::commands::sessions::harness_for;
+use crate::AppState;
 
 /// The bridge a panel loads as `__meridian.js`.
 const SDK: &str = include_str!("plugin_sdk.js");
@@ -83,7 +84,7 @@ async fn project_root(state: &AppState, project: Option<String>) -> Result<PathB
 /// next task; the head agent when it next starts.
 async fn refresh_extras(state: &AppState) {
     for session in state.projects.lock().await.values() {
-        super::load_extras(&session.harness).await;
+        crate::commands::extensions::load_extras(&session.harness).await;
     }
 }
 

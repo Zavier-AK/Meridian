@@ -283,7 +283,7 @@ fn setting_value(s: &settings::Settings, key: &str) -> String {
 pub async fn inventory(app: &AppHandle, topic: &str) -> String {
     let state = app.state::<AppState>();
     match topic.trim() {
-        "skills" | "skill" => match crate::list_skills() {
+        "skills" | "skill" => match crate::commands::extensions::list_skills() {
             Ok(skills) if skills.is_empty() => "No skills yet.".into(),
             Ok(skills) => format!(
                 "Skills: {}",
@@ -295,33 +295,37 @@ pub async fn inventory(app: &AppHandle, topic: &str) -> String {
             ),
             Err(e) => format!("Could not list skills: {e}"),
         },
-        "mcp" | "mcp servers" | "servers" => match crate::list_mcp_servers() {
-            Ok(servers) if servers.is_empty() => "No MCP servers yet.".into(),
-            Ok(servers) => format!(
-                "MCP servers: {}",
-                servers.keys().cloned().collect::<Vec<_>>().join(", ")
-            ),
-            Err(e) => format!("Could not list MCP servers: {e}"),
-        },
-        "roles" | "fleet" | "models" => match crate::session_roles(state, None).await {
-            Ok(roles) => format!(
-                "Roles: {}",
-                roles
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "{} on {} {}{}",
-                            r.name,
-                            r.provider,
-                            r.model.as_deref().unwrap_or("(its default model)"),
-                            if r.available { "" } else { " (not available)" }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
-            Err(e) => format!("No project is open, so no roles: {e}"),
-        },
+        "mcp" | "mcp servers" | "servers" => {
+            match crate::commands::extensions::list_mcp_servers() {
+                Ok(servers) if servers.is_empty() => "No MCP servers yet.".into(),
+                Ok(servers) => format!(
+                    "MCP servers: {}",
+                    servers.keys().cloned().collect::<Vec<_>>().join(", ")
+                ),
+                Err(e) => format!("Could not list MCP servers: {e}"),
+            }
+        }
+        "roles" | "fleet" | "models" => {
+            match crate::commands::sessions::session_roles(state, None).await {
+                Ok(roles) => format!(
+                    "Roles: {}",
+                    roles
+                        .iter()
+                        .map(|r| {
+                            format!(
+                                "{} on {} {}{}",
+                                r.name,
+                                r.provider,
+                                r.model.as_deref().unwrap_or("(its default model)"),
+                                if r.available { "" } else { " (not available)" }
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                ),
+                Err(e) => format!("No project is open, so no roles: {e}"),
+            }
+        }
         "settings" | "setting" => {
             let s = settings::load();
             format!(
@@ -379,7 +383,7 @@ pub async fn prepare_project(path: &str) -> Result<String, String> {
     }
     let root = root.display().to_string();
     if !std::path::Path::new(&root).join("roles.toml").is_file() {
-        crate::write_default_roles(root.clone()).await?;
+        crate::commands::projects::write_default_roles(root.clone()).await?;
     }
     Ok(root)
 }
@@ -396,9 +400,9 @@ pub async fn make_project(
         .map_err(|e| format!("{e:#}"))?;
     std::fs::create_dir_all(&path).map_err(|e| format!("making {}: {e}", path.display()))?;
     let root = path.display().to_string();
-    crate::write_default_roles(root.clone()).await?;
+    crate::commands::projects::write_default_roles(root.clone()).await?;
     // With a first commit, so workers can start on it straight away.
-    if let Err(e) = crate::set_up_git(&path).await {
+    if let Err(e) = crate::commands::projects::set_up_git(&path).await {
         tracing::warn!("setting up git in {}: {e}", path.display());
     }
     Ok(root)
@@ -417,9 +421,11 @@ pub async fn run(app: &AppHandle, action: &VoiceAction) -> Option<Result<Option<
         VoiceAction::Extension { kind, name, change } => {
             let done = match (kind, change) {
                 (ExtensionKind::Skill, ExtensionChange::Remove) => {
-                    crate::remove_skill(state, name.clone()).await.map(|_| ())
+                    crate::commands::extensions::remove_skill(state, name.clone())
+                        .await
+                        .map(|_| ())
                 }
-                (ExtensionKind::Skill, change) => crate::set_skill_enabled(
+                (ExtensionKind::Skill, change) => crate::commands::extensions::set_skill_enabled(
                     state,
                     name.clone(),
                     *change == ExtensionChange::Enable,
@@ -427,7 +433,7 @@ pub async fn run(app: &AppHandle, action: &VoiceAction) -> Option<Result<Option<
                 .await
                 .map(|_| ()),
                 (ExtensionKind::Mcp, ExtensionChange::Remove) => {
-                    crate::remove_mcp_server(state, name.clone())
+                    crate::commands::extensions::remove_mcp_server(state, name.clone())
                         .await
                         .map(|_| ())
                 }
@@ -439,12 +445,14 @@ pub async fn run(app: &AppHandle, action: &VoiceAction) -> Option<Result<Option<
             done.map(|_| None)
         }
         VoiceAction::ImportSkills { url } => {
-            let done = crate::import_skills_git(state, url.clone()).await;
+            let done = crate::commands::extensions::import_skills_git(state, url.clone()).await;
             changed(app, "tools");
             done.map(|report| Some(format!("Imported: {}", describe_import(&report))))
         }
         VoiceAction::NewSkill { name, description } => {
-            let done = crate::create_skill(state, name.clone(), description.clone()).await;
+            let done =
+                crate::commands::extensions::create_skill(state, name.clone(), description.clone())
+                    .await;
             changed(app, "tools");
             done.map(|path| Some(format!("Made the skill; its instructions are in {path}")))
         }
@@ -459,7 +467,8 @@ pub async fn run(app: &AppHandle, action: &VoiceAction) -> Option<Result<Option<
                 (None, Some(command)) => serde_json::json!({ "command": command, "args": args }),
                 (None, None) => return Some(Err("give a command or a URL".into())),
             };
-            let done = crate::set_mcp_server(state, name.clone(), config).await;
+            let done =
+                crate::commands::extensions::set_mcp_server(state, name.clone(), config).await;
             changed(app, "tools");
             done.map(|_| None)
         }
@@ -467,7 +476,7 @@ pub async fn run(app: &AppHandle, action: &VoiceAction) -> Option<Result<Option<
             let mut s = settings::load();
             match apply_setting(&mut s, key, value) {
                 Ok(()) => {
-                    let saved = crate::save_settings(app.clone(), s);
+                    let saved = crate::commands::app_settings::save_settings(app.clone(), s);
                     changed(app, "settings");
                     saved.map(|s| Some(format!("{key} is now {}", setting_value(&s, key))))
                 }
@@ -507,7 +516,7 @@ async fn set_role_model(
     let state = app.state::<AppState>();
     let (snapshot, _, _) = super::snapshot(&state).await;
     let root = snapshot.active_project.ok_or("no project is open")?;
-    let roles = crate::session_roles(app.state::<AppState>(), None).await?;
+    let roles = crate::commands::sessions::session_roles(app.state::<AppState>(), None).await?;
     let wanted = role.trim().to_lowercase();
     let found = roles
         .iter()
@@ -529,7 +538,13 @@ async fn set_role_model(
         provider,
         provider_opts: Default::default(),
     };
-    crate::save_role_assignments(app.state::<AppState>(), root, None, vec![patch]).await?;
+    crate::commands::projects::save_role_assignments(
+        app.state::<AppState>(),
+        root,
+        None,
+        vec![patch],
+    )
+    .await?;
     changed(app, "roles");
     Ok(None)
 }
@@ -544,7 +559,7 @@ async fn start_night(
 ) -> Result<Option<String>, String> {
     let role = match role {
         Some(role) => role,
-        None => crate::session_roles(app.state::<AppState>(), None)
+        None => crate::commands::sessions::session_roles(app.state::<AppState>(), None)
             .await?
             .into_iter()
             .find(|r| r.can_edit_files)
@@ -552,7 +567,7 @@ async fn start_night(
             .ok_or("no role can edit files, so the night shift has nobody to make changes")?,
     };
     let config = score_night(goal, metric, higher_is_better, guard, role)?;
-    crate::start_night(app.state::<AppState>(), config, None).await?;
+    crate::commands::night::start_night(app.state::<AppState>(), config, None).await?;
     Ok(Some("The night shift has started.".into()))
 }
 
