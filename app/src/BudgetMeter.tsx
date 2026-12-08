@@ -36,43 +36,36 @@ export default function BudgetMeter({ usage, rateLimited, onOpenLimits }: Props)
   const read = subscription.reduce((sum, row) => sum + row.cache_read_tokens, 0);
   const reusePct = created + read > 0 ? Math.round((read / (created + read)) * 100) : null;
 
+  // One figure in the title bar; the rest is in the tooltip and the limits panel.
+  const details = [
+    `Subscription: ${subscriptionTokens.toLocaleString()} tokens`,
+    `Local: ${localTokens.toLocaleString()} tokens`,
+    openrouter.length > 0
+      ? `OpenRouter: ${openrouterTokens.toLocaleString()} tokens${openrouterCost > 0 ? ` · $${openrouterCost.toFixed(2)}` : ""}`
+      : null,
+    reusePct !== null ? `Cache reuse: ${reusePct}%` : null,
+  ].filter(Boolean);
+
   return (
     <button
       className="meter"
       onClick={onOpenLimits}
-      title="Rolling 5-hour window — open limits"
+      title={`Rolling 5-hour window\n${details.join("\n")}\nClick for limits`}
     >
-      {rateLimited && <span className="badge limited">rate limited</span>}
-
-      <span className="meter-item">
-        <span className="meter-label">subscription</span>
-        <span className="mono">{subscriptionTokens.toLocaleString()}</span>
-      </span>
-
-      <span className="meter-item">
-        <span className="meter-label">local</span>
-        <span className="mono">{localTokens.toLocaleString()}</span>
-      </span>
-
-      {openrouter.length > 0 && (
-        <span
-          className="meter-item"
-          title="Billed per token to your OpenRouter account. The dollar figure counts only calls OpenRouter priced directly; see openrouter.ai/activity for the total."
-        >
-          <span className="meter-label">openrouter</span>
-          <span className="mono">
-            {openrouterTokens.toLocaleString()}
-            {openrouterCost > 0 && ` · $${openrouterCost.toFixed(2)}`}
-          </span>
-        </span>
-      )}
-
-      {reusePct !== null && (
-        <span className="meter-item" title="Share of context read from cache rather than rebuilt">
-          <span className="meter-label">cache reuse</span>
-          <span className="mono">{reusePct}%</span>
+      {rateLimited ? (
+        <span className="badge limited">rate limited</span>
+      ) : (
+        <span className="meter-item">
+          <span className="meter-label">5h</span>
+          <span className="mono">{compact(subscriptionTokens)}</span>
         </span>
       )}
     </button>
   );
+}
+
+function compact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 10_000) return `${Math.round(n / 1000)}k`;
+  return n.toLocaleString();
 }

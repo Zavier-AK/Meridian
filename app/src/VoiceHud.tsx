@@ -1,8 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Heard, QuotaReport, VoicePhase } from "./types";
-import { limitsLine, replyLine, speak } from "./voice";
+import type { AppSettings, Heard, QuotaReport, VoicePhase } from "./types";
+import { limitsLine, replyLine, speak, stopSpeaking } from "./voice";
+import { applyTheme } from "./appSettings";
+import { applyFont } from "./fonts";
+
+/** The bar is its own window, so it picks up the person's theme and font itself. */
+function applyLook() {
+  void invoke<AppSettings>("get_settings")
+    .then((settings) => {
+      applyTheme(settings);
+      applyFont(settings.font);
+    })
+    .catch(() => {});
+}
 
 const BARS = 28;
 
@@ -44,6 +56,24 @@ export default function VoiceHud() {
     hideTimer.current = null;
   }
 
+  /** Stop everything voice is doing: listening, speaking, the agent's request, the browser. */
+  function stopAll() {
+    keep();
+    stopSpeaking();
+    void invoke("voice_stop", { cancel: true }).catch(() => {});
+    void invoke("voice_stop_browsing").catch(() => {});
+    void invoke("voice_hide_hud");
+  }
+
+  useEffect(() => {
+    applyLook();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") stopAll();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   useEffect(() => {
     const offs = [
       listen<{ phase: VoicePhase; message: string | null }>("voice://state", ({ payload }) => {
@@ -52,6 +82,8 @@ export default function VoiceHud() {
         setMessage(payload.message);
         if (payload.phase === "listening") {
           keep();
+          // Settings may have changed since the bar was last up.
+          applyLook();
           heardThisTurn.current = false;
           setHeard(null);
           setLine(null);
@@ -182,14 +214,13 @@ export default function VoiceHud() {
     >
       <button
         className="hud-close"
-        aria-label="Hide the voice bar"
-        title="Hide"
-        onClick={() => {
-          keep();
-          void invoke("voice_hide_hud");
-        }}
+        aria-label="Stop voice"
+        title="Stop listening, speaking and working (Esc)"
+        onClick={stopAll}
       >
-        ×
+        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+          <rect x="1" y="1" width="8" height="8" rx="1.5" fill="currentColor" />
+        </svg>
       </button>
       {listening && (
         <div className="hud-row">

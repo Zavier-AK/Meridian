@@ -28,6 +28,7 @@ import SettingsView from "./SettingsView";
 import { dispatch, type VoiceHandlers } from "./voice";
 import { notifyIfAway } from "./notify";
 import { applySettings } from "./appSettings";
+import MoreTabs from "./MoreTabs";
 import type {
   AppSettings,
   Autonomy,
@@ -1221,22 +1222,6 @@ export default function App() {
           </button>
           <button
             role="tab"
-            aria-selected={activePane === "night"}
-            className={activePane === "night" ? "active" : ""}
-            onClick={() => setActivePane("night")}
-          >
-            Night
-            {night?.status === "running" && (
-              <span className="tab-count" title="kept / tried">
-                {night.experiments.filter((e) => e.kept).length}/{night.experiments.length}
-              </span>
-            )}
-            {night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept) && (
-              <span className="tab-dot" aria-label="a report is waiting for you" />
-            )}
-          </button>
-          <button
-            role="tab"
             aria-selected={activePane === "preview"}
             className={activePane === "preview" ? "active" : ""}
             onClick={() => setActivePane("preview")}
@@ -1251,21 +1236,37 @@ export default function App() {
           >
             Flow
           </button>
-          {pluginPanels.map((entry) => (
-            <button
-              key={entry.id}
-              role="tab"
-              aria-selected={openPanel?.id === entry.id}
-              className={`plugin-tab ${openPanel?.id === entry.id ? "active" : ""}`}
-              onClick={() => {
-                setPluginTab(entry.id);
-                setActivePane("plugin");
-              }}
-              title={`From the ${entry.plugin.manifest?.title || entry.plugin.manifest?.name} plugin`}
-            >
-              {entry.panel.title}
-            </button>
-          ))}
+          <MoreTabs
+            active={activePane === "night" || activePane === "plugin"}
+            dot={
+              !!night &&
+              (night.status === "running" || (!night.proposed_as && night.experiments.some((e) => e.kept)))
+            }
+            items={[
+              {
+                id: "night",
+                label: "Night",
+                selected: activePane === "night",
+                badge:
+                  night?.status === "running"
+                    ? `${night.experiments.filter((e) => e.kept).length}/${night.experiments.length}`
+                    : night && !night.proposed_as && night.experiments.some((e) => e.kept)
+                      ? "report"
+                      : undefined,
+                onSelect: () => setActivePane("night"),
+              },
+              ...pluginPanels.map((entry) => ({
+                id: entry.id,
+                label: entry.panel.title,
+                selected: activePane === "plugin" && openPanel?.id === entry.id,
+                title: `From the ${entry.plugin.manifest?.title || entry.plugin.manifest?.name} plugin`,
+                onSelect: () => {
+                  setPluginTab(entry.id);
+                  setActivePane("plugin");
+                },
+              })),
+            ]}
+          />
           {activePane === "chat" && chat.some((item) => item.kind === "user" || item.kind === "assistant") && (
             <button
               className="new-conversation"
@@ -1294,7 +1295,6 @@ export default function App() {
           >
             <BranchIcon />
             <span className="repo-chip-branch mono">{projectRepo.branch ?? "detached"}</span>
-            {projectRepo.remote?.github && <span className="repo-chip-name">{projectRepo.name}</span>}
             {projectRepo.ahead > 0 && <span className="repo-chip-count mono">↑{projectRepo.ahead}</span>}
             {projectRepo.behind > 0 && <span className="repo-chip-count mono">↓{projectRepo.behind}</span>}
             {projectRepo.changed > 0 && <span className="repo-chip-count mono changed">●{projectRepo.changed}</span>}
