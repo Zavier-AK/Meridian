@@ -1,0 +1,519 @@
+//! Handing work to workers: the approval queue, delegation itself, and the token budget.
+
+use super::*;
+
+impl Harness {
+    /// Hold a delegation for the person's approval instead of running it. Returns at once
+    /// with the worker id: a tool call blocked on a person would time out long before most
+    /// people answer.
+    pub async fn queue_for_approval(
+        &self,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+    ) -> Result<String> {
+        let role_name = self.resolve_role(requested_role).await?;
+        self.registry.read().await.get(&role_name)?;
+        let worker_id = format!("w-{}", Uuid::new_v4().simple());
+        self.approvals.write().await.insert(
+            worker_id.clone(),
+            PendingDelegation {
+                role: role_name.clone(),
+                task: task.to_string(),
+                context_files,
+            },
+        );
+        self.upsert(WorkerRecord {
+            id: worker_id.clone(),
+            role: role_name.clone(),
+            status: WorkerStatus::AwaitingApproval,
+            task: task.to_string(),
+            summary: String::new(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: false,
+        })
+        .await;
+        self.record(HarnessEvent::DelegationRequested {
+            worker_id: worker_id.clone(),
+            role: role_name,
+            task: task.to_string(),
+        })
+        .await;
+        Ok(worker_id)
+    }
+
+    /// Start a delegation the person approved — with their edit of the task, if they made
+    /// one. It runs in the background under the id it was proposed with.
+    pub async fn approve_delegation(
+        self: &Arc<Self>,
+        worker_id: &str,
+        task_override: Option<String>,
+    ) -> Result<()> {
+        let pending = self
+            .approvals
+            .write()
+            .await
+            .remove(worker_id)
+            .with_context(|| format!("no delegation `{worker_id}` is waiting for approval"))?;
+        let task = task_override
+            .map(|task| task.trim().to_string())
+            .filter(|task| !task.is_empty())
+            .unwrap_or(pending.task);
+        self.approved.write().await.insert(worker_id.to_string());
+        self.record(HarnessEvent::DelegationApproved {
+            worker_id: worker_id.to_string(),
+        })
+        .await;
+
+        let harness = Arc::clone(self);
+        let worker_id = worker_id.to_string();
+        tokio::spawn(async move {
+            if let Err(err) = harness
+                .run_delegation(
+                    worker_id.clone(),
+                    &pending.role,
+                    &task,
+                    pending.context_files,
+                )
+                .await
+            {
+                harness
+                    .fail_before_start(&worker_id, &format!("{err:#}"))
+                    .await;
+            }
+        });
+        Ok(())
+    }
+
+    pub async fn decline_delegation(&self, worker_id: &str, reason: &str) -> Result<()> {
+        self.approvals
+            .write()
+            .await
+            .remove(worker_id)
+            .with_context(|| format!("no delegation `{worker_id}` is waiting for approval"))?;
+        let reason = if reason.trim().is_empty() {
+            "no reason given"
+        } else {
+            reason.trim()
+        };
+        if let Some(mut record) = self.worker(worker_id).await {
+            record.status = WorkerStatus::Cancelled;
+            record.summary = format!("Declined: {reason}");
+            self.upsert(record).await;
+        }
+        self.record(HarnessEvent::WorkerStatusChanged {
+            worker_id: worker_id.to_string(),
+            status: WorkerStatus::Cancelled,
+        })
+        .await;
+        self.record(HarnessEvent::DelegationDeclined {
+            worker_id: worker_id.to_string(),
+            reason: reason.to_string(),
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Whether the head agent should be told how this worker ended, forgetting it once
+    /// asked — so its outcome is reported exactly once.
+    pub async fn take_reportable(&self, worker_id: &str) -> bool {
+        self.approved.write().await.remove(worker_id)
+    }
+
+    /// A worker that could not start: failed, said once. A worker already settled is left
+    /// as it is, and one that never got a record (its role didn't resolve) gets one, so
+    /// nothing waiting on it — a plan step, the rail — waits forever.
+    pub(super) async fn fail_before_start(&self, worker_id: &str, reason: &str) {
+        let existing = self.worker(worker_id).await;
+        if existing.as_ref().is_some_and(|r| r.status.is_terminal()) {
+            return;
+        }
+        let mut record = existing.unwrap_or_else(|| WorkerRecord {
+            id: worker_id.to_string(),
+            role: String::new(),
+            status: WorkerStatus::Queued,
+            task: String::new(),
+            summary: String::new(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: false,
+        });
+        record.status = WorkerStatus::Failed;
+        record.is_error = true;
+        record.summary = reason.to_string();
+        self.upsert(record).await;
+        self.cancels.write().await.remove(worker_id);
+        self.record(HarnessEvent::WorkerFinished {
+            worker_id: worker_id.to_string(),
+            summary: reason.to_string(),
+            usage: Usage::default(),
+            diff: None,
+            is_error: true,
+        })
+        .await;
+    }
+
+    /// Pick the role that will actually run, shedding to a fallback if the requested
+    /// role's provider is rate-limited.
+    ///
+    /// Follows at most one hop: a fallback chain that is itself limited means the work
+    /// runs anyway rather than searching, since the registry forbids cycles but not
+    /// chains, and a degraded run beats no run.
+    async fn resolve_role(&self, requested: &str) -> Result<String> {
+        let registry = self.registry.read().await;
+        let role = registry.get(requested)?;
+
+        if !self.is_rate_limited(role.provider.as_str()).await {
+            return Ok(requested.to_string());
+        }
+
+        match &role.fallback_role {
+            Some(fallback) => {
+                tracing::info!("{requested} is rate-limited; falling back to {fallback}");
+                Ok(fallback.clone())
+            }
+            None => Ok(requested.to_string()),
+        }
+    }
+
+    /// Run one worker to completion.
+    pub async fn delegate(
+        self: &Arc<Self>,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+    ) -> Result<WorkerRecord> {
+        let worker_id = format!("w-{}", Uuid::new_v4().simple());
+        self.run_delegation(worker_id, requested_role, task, context_files)
+            .await
+    }
+
+    /// [`Harness::delegate`], under an id chosen beforehand — the one an approved
+    /// delegation was proposed with, so its card carries straight on.
+    pub(super) async fn run_delegation(
+        self: &Arc<Self>,
+        worker_id: String,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+    ) -> Result<WorkerRecord> {
+        self.run_delegation_on(worker_id, requested_role, task, context_files, None)
+            .await
+    }
+
+    /// [`Harness::run_delegation`], with the worker's worktree branched from `base`
+    /// instead of the current checkout.
+    pub(crate) async fn run_delegation_on(
+        self: &Arc<Self>,
+        worker_id: String,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+        base: Option<&str>,
+    ) -> Result<WorkerRecord> {
+        let role_name = self.resolve_role(requested_role).await?;
+        self.check_budget().await?;
+        // Cloned out of the lock: the worker runs for minutes and must not hold it.
+        let role = self.registry.read().await.get(&role_name)?.clone();
+
+        let (stop, mut stopped) = tokio::sync::watch::channel(false);
+        self.cancels.write().await.insert(worker_id.clone(), stop);
+
+        self.upsert(WorkerRecord {
+            id: worker_id.clone(),
+            role: role_name.clone(),
+            status: WorkerStatus::Queued,
+            task: task.to_string(),
+            summary: String::new(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: false,
+        })
+        .await;
+
+        // At most so many run at once; the rest stay queued until one finishes. Stopping a
+        // queued worker stops the wait too.
+        let _slot = tokio::select! {
+            permit = Arc::clone(&self.worker_slots).acquire_owned() => permit.ok(),
+            _ = stopped.wait_for(|stop| *stop) => None,
+        };
+        let timeout_mins = self.registry.read().await.limits.worker_timeout_mins;
+
+        // Shared-mode workers queue behind each other; say so rather than looking hung.
+        if role.isolation == crate::roles::Isolation::Shared {
+            self.set_status(&worker_id, WorkerStatus::Blocked).await;
+        }
+
+        // Bootstrapping a worktree can take minutes on a cold `npm ci`; without a status
+        // of its own the worker just looks hung.
+        if matches!(
+            role.isolation,
+            crate::roles::Isolation::Worktree | crate::roles::Isolation::Readonly
+        ) {
+            self.set_status(&worker_id, WorkerStatus::Preparing).await;
+        }
+
+        let workspace = match self
+            .workspaces
+            .prepare_from(&worker_id, role.isolation, base.unwrap_or("HEAD"))
+            .await
+            .context("preparing the worker's workspace")
+        {
+            Ok(workspace) => workspace,
+            Err(err) => {
+                // Settled here, not left "preparing" for good: a worker stuck in a live
+                // state also keeps its project from ever suspending.
+                self.fail_before_start(&worker_id, &format!("{err:#}"))
+                    .await;
+                return Err(err);
+            }
+        };
+
+        self.record(HarnessEvent::WorkerSpawned {
+            worker_id: worker_id.clone(),
+            role: role_name.clone(),
+            provider: role.provider.as_str().to_string(),
+            model: role.model.clone(),
+            isolation: role.isolation.as_str().to_string(),
+            cwd: workspace.cwd.display().to_string(),
+            number: 0,
+            task: task.to_string(),
+        })
+        .await;
+
+        self.store
+            .lock()
+            .await
+            .create_run(
+                &worker_id,
+                &self.session_id,
+                &role_name,
+                role.provider.as_str(),
+                role.model.as_deref(),
+                role.isolation.as_str(),
+            )
+            .ok();
+
+        self.set_status(&worker_id, WorkerStatus::Running).await;
+
+        // What the notes say that bears on this task travels with it: the worker can't
+        // reach the notes folder, and the head agent may not have thought to pass it on.
+        let mut task_text = task.to_string();
+        if let Some(notes) = self.notes().await {
+            let given = notes.worker_context(task, self.workspaces.project_root());
+            if !given.is_empty() {
+                task_text = format!("{}\n\n{given}", task.trim_end());
+            }
+        }
+
+        let spec = WorkerSpec {
+            run_id: worker_id.clone(),
+            role_name: role_name.clone(),
+            role: role.clone(),
+            task: task_text,
+            cwd: workspace.cwd.clone(),
+            context_files,
+            extras: self.extras_snapshot().await,
+            resume_session_id: None,
+        };
+
+        // Dropping the worker's future kills its process: `claude` and `codex` are spawned
+        // with `kill_on_drop`, and an HTTP request is abandoned when its future goes. So
+        // one select here stops every backend the same way.
+        let outcome = if *stopped.borrow() {
+            // Stopped while its workspace was still being prepared: never start it.
+            Ok(stopped_outcome())
+        } else {
+            tokio::select! {
+                outcome = agents::run_worker(&spec, &self.events) => outcome,
+                _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
+                // A CLI that hangs would otherwise hold its slot, and its worktree, for
+                // good. Dropping the future kills it, as a stop does.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
+                    Ok(timed_out_outcome(timeout_mins))
+                }
+            }
+        };
+        self.cancels.write().await.remove(&worker_id);
+        // Announced before `WorkerFinished`, which carries only `is_error`: without this a
+        // stopped worker would be indistinguishable from a failed one.
+        if matches!(&outcome, Ok(o) if o.cancelled) {
+            self.set_status(&worker_id, WorkerStatus::Cancelled).await;
+        }
+
+        // A backend that failed to launch is still a finished worker, not a lost one.
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(err) => {
+                tracing::warn!(worker_id = %worker_id, "worker failed: {err:#}");
+                agents::RunOutcome {
+                    text: format!("{err:#}"),
+                    is_error: true,
+                    ..Default::default()
+                }
+            }
+        };
+
+        // Commit before teardown so a reviewable diff outlives the worktree.
+        let diff = workspace.diff().await.unwrap_or_default();
+        let branch = workspace.mergeable_branch().map(str::to_string);
+        if branch.is_some() && diff.files_changed > 0 {
+            let message = if outcome.cancelled {
+                format!("harness: {role_name} ({worker_id}) — stopped before finishing")
+            } else {
+                format!("harness: {role_name} ({worker_id})")
+            };
+            workspace.commit(&message).await.ok();
+        }
+        let workspace_cwd = workspace.cwd.clone();
+        if let Err(err) = workspace.release().await {
+            tracing::warn!(
+                "failed to release workspace {}: {err:#}",
+                workspace_cwd.display()
+            );
+        }
+
+        {
+            let store = self.store.lock().await;
+            store
+                .record_usage(
+                    &self.session_id,
+                    &worker_id,
+                    role.billed_as(),
+                    role.model.as_deref(),
+                    &outcome.usage,
+                    outcome.cost_usd,
+                )
+                .ok();
+            store
+                .finish_run(
+                    &worker_id,
+                    if outcome.cancelled {
+                        "cancelled"
+                    } else if outcome.is_error {
+                        "failed"
+                    } else {
+                        "done"
+                    },
+                )
+                .ok();
+            if let Some(backend_session_id) = &outcome.backend_session_id {
+                store
+                    .set_backend_session_id(&worker_id, backend_session_id)
+                    .ok();
+            }
+        }
+
+        let record = WorkerRecord {
+            id: worker_id.clone(),
+            role: role_name,
+            status: if outcome.cancelled {
+                WorkerStatus::Cancelled
+            } else if outcome.is_error {
+                WorkerStatus::Failed
+            } else {
+                WorkerStatus::Done
+            },
+            task: task.to_string(),
+            summary: outcome.text.clone(),
+            usage: outcome.usage,
+            diff: (diff.files_changed > 0).then(|| diff.clone()),
+            branch,
+            is_error: outcome.is_error,
+        };
+        self.upsert(record.clone()).await;
+
+        self.record(HarnessEvent::WorkerFinished {
+            worker_id,
+            summary: outcome.text,
+            usage: outcome.usage,
+            diff: record.diff.clone(),
+            is_error: outcome.is_error,
+        })
+        .await;
+
+        Ok(record)
+    }
+
+    /// Fresh tokens this project has spent in the last five hours: input, cache writes and
+    /// output, not cache reads. What `limits.budget_tokens_5h` is measured against.
+    pub async fn fresh_tokens_5h(&self) -> u64 {
+        self.store
+            .lock()
+            .await
+            .usage_window(5 * 60 * 60)
+            .unwrap_or_default()
+            .iter()
+            .map(|p| {
+                p.usage.input_tokens + p.usage.cache_creation_input_tokens + p.usage.output_tokens
+            })
+            .sum()
+    }
+
+    /// Refuse new work once the project's five-hour budget is spent, with a reason the
+    /// head agent can pass on. Work already running finishes.
+    async fn check_budget(&self) -> Result<()> {
+        let Some(budget) = self.registry.read().await.limits.budget_tokens_5h else {
+            return Ok(());
+        };
+        let spent = self.fresh_tokens_5h().await;
+        if spent >= budget {
+            bail!(
+                "this project's budget is spent: {spent} of {budget} tokens in the last five \
+                 hours (limits.budget_tokens_5h). No new workers start until older usage ages \
+                 out of the window, or the person raises the limit under Change fleet › Limits"
+            );
+        }
+        Ok(())
+    }
+
+    /// Start a worker and return immediately, so the orchestrator can fan out. The head
+    /// agent is told how it ended when it finishes, so it never has to poll.
+    pub async fn delegate_async(
+        self: &Arc<Self>,
+        role: &str,
+        task: &str,
+        context_files: Vec<String>,
+    ) -> Result<String> {
+        // Validate before detaching, so a bad role name is an error the orchestrator sees
+        // now rather than a worker that mysteriously fails later.
+        let resolved = self.resolve_role(role).await?;
+        self.registry.read().await.get(&resolved)?;
+        self.check_budget().await?;
+
+        // One id from start to finish: the one returned here is the one the worker runs
+        // under, so `check_workers`, the rail and the merge gate all agree on it.
+        let worker_id = format!("w-{}", Uuid::new_v4().simple());
+        self.upsert(WorkerRecord {
+            id: worker_id.clone(),
+            role: resolved.clone(),
+            status: WorkerStatus::Queued,
+            task: task.to_string(),
+            summary: String::new(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: false,
+        })
+        .await;
+        self.approved.write().await.insert(worker_id.clone());
+
+        let harness = Arc::clone(self);
+        let id = worker_id.clone();
+        let task = task.to_string();
+        tokio::spawn(async move {
+            if let Err(err) = harness
+                .run_delegation(id.clone(), &resolved, &task, context_files)
+                .await
+            {
+                harness.fail_before_start(&id, &format!("{err:#}")).await;
+            }
+        });
+
+        Ok(worker_id)
+    }
+}
