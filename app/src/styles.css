@@ -2075,3 +2075,27 @@ button.shot-lightbox-close {
 .autonomy-trust { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hairline); align-items: flex-start; font-size: 13px; }
 .autonomy-trust > span { display: grid; gap: 2px; }
 .autonomy-trust .muted { font-size: 12px; }
+
+/* The side chat: a drawer for quick questions that don't go to the head agent. */
+.side-chat-toggle { padding: 4px 12px; font-size: 12px; border-radius: 999px; -webkit-app-region: no-drag; }
+.side-chat-toggle.active { border-color: var(--border-strong); background: var(--accent-soft); }
+.side-chat {
+  position: fixed; top: 50px; right: 12px; bottom: 12px; width: min(400px, calc(100vw - 24px)); z-index: 45;
+  display: flex; flex-direction: column; gap: 10px; padding: 14px;
+  background: var(--base-solid); border: 1px solid color-mix(in srgb, var(--text) 12%, transparent); border-radius: 14px;
+  box-shadow: 0 24px 60px -20px rgba(0, 0, 0, 0.6);
+}
+.side-chat-head { display: flex; align-items: center; gap: 8px; }
+.side-chat-title { font-weight: 600; font-size: 13.5px; white-space: nowrap; }
+.side-chat-spacer { flex: 1; }
+.side-chat-head button { padding: 3px 8px; font-size: 12.5px; }
+.side-chat-list { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.side-chat-empty { margin: auto 8px; color: var(--muted); font-size: 13px; line-height: 1.5; text-align: center; }
+.side-chat-message { font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px 11px; border-radius: 10px; max-width: 92%; }
+.side-chat-message.you { align-self: flex-end; background: var(--accent-soft); }
+.side-chat-message.side { align-self: flex-start; background: color-mix(in srgb, var(--text) 5%, transparent); }
+.side-chat-message.pending { color: var(--muted); }
+.side-chat-message.error { color: var(--error); background: var(--error-soft); }
+.side-chat-handoff { align-self: flex-start; font-size: 12.5px; }
+.side-chat-ask { display: flex; gap: 8px; align-items: flex-end; }
+.side-chat-ask textarea { flex: 1; resize: none; font-size: 13px; }
