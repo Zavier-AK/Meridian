@@ -1,6 +1,6 @@
 //! Getting a folder ready to be a project: git, the Home folder, `roles.toml` and the fleet's models.
 
-use crate::commands::sessions::{project_key, start_session, SessionInfo};
+use crate::commands::sessions::{open_session, project_key, SessionInfo};
 use crate::settings;
 use crate::{AppState, Head};
 use harness_core::isolation::Workspaces;
@@ -151,6 +151,11 @@ pub(crate) async fn prepare_home(root: &std::path::Path) -> Result<(), String> {
 
 /// Open the home folder, creating it the first time, so there is a chat to type into the
 /// moment the app opens.
+///
+/// Home opens before the projects from last time come back, so it must not save the
+/// list of open projects: at that moment Home is the only one open, and saving would
+/// forget every project before `reopen_projects` could read them. Home is never in that
+/// list anyway.
 #[tauri::command]
 pub(crate) async fn open_home(
     app: AppHandle,
@@ -160,7 +165,7 @@ pub(crate) async fn open_home(
         .home_folder()
         .ok_or("could not work out where the home folder goes: HOME is not set")?;
     prepare_home(&root).await?;
-    start_session(app, state, root.display().to_string(), None, None).await
+    open_session(&app, &state, root.display().to_string(), None, None, true).await
 }
 
 /// Write the default fleet into a project that has none.

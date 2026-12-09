@@ -973,7 +973,11 @@ suggested role and a risk level).
 The head agent sees the route as one line under your message, marked as a suggestion
 from a classifier, and the chat shows it under your message too. With **Answer quick
 questions in the side chat** on, a Question goes to the [side chat](#the-chat) instead,
-so it never costs the head agent context. All three switches are in **Settings ›
+so it never costs the head agent context. The side chat reads files and runs the same
+read-only `gh` commands the head agent does (`gh repo list`, `gh pr list`, `gh pr view`
+and the like), so "which repos do I have?" or "what's the latest PR on X?" gets a real
+answer there; anything that would change something it refuses. In Home it is told that
+the folder is not one of your projects. All three switches are in **Settings ›
 Routing**.
 
 The model step sits behind one interface (`router::Decider` in `harness-core`), so a

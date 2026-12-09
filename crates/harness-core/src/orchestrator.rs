@@ -296,7 +296,7 @@ pub fn head_builtin_tools(head: &Role, native: &[Role], skills: bool) -> Vec<Str
 
 /// Ask `gh` what it can do here, and who it is signed in as. Bounded, so a slow network
 /// never holds up the session: past the limit, the head agent is told only what is known.
-async fn github_brief_for(project_root: &Path) -> String {
+pub async fn github_brief_for(project_root: &Path) -> String {
     use crate::publish::GhState;
     let probe = async {
         let state = crate::publish::gh_state(project_root).await;
