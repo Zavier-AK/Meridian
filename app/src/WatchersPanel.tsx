@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { WatchConfig, WatchMode, WatchSchedule, WatchStatus } from "./types";
+import type { AgentWatch, WatchConfig, WatchMode, WatchSchedule, WatchStatus } from "./types";
 
 const MODES: { value: WatchMode; label: string }[] = [
   { value: "off", label: "Off" },
@@ -31,6 +31,25 @@ const blankSchedule = (): WatchSchedule => ({
   mode: "auto",
 });
 
+const emailWatch = (): AgentWatch => ({
+  name: "Business email",
+  every_mins: 30,
+  look: "Emails that arrived in my inbox.",
+  rule: "Business: clients, prospects, partners, invoices and payments, press. Not newsletters, receipts, notifications or marketing.",
+  act: "Draft a reply to this email for me to review. Don't send anything.",
+  tools: [],
+  mode: "ask",
+  model: "haiku",
+});
+
+/** Empty tool entries are what a trailing comma leaves; they aren't tools. */
+const clean = (config: WatchConfig): WatchConfig => ({
+  ...config,
+  agents: config.agents.map((a) => ({ ...a, tools: a.tools.map((t) => t.trim()).filter(Boolean) })),
+});
+
+const blankWatch = (): AgentWatch => ({ ...emailWatch(), name: "", look: "", rule: "", act: "", tools: [] });
+
 /**
  * One project's watchers: what is watched, what may start by itself, and schedules.
  * Kept in the project's `.harness/watchers.json`, not in `roles.toml`, since schedules
@@ -46,7 +65,7 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
     invoke<WatchStatus>("watch_status", { project: projectRoot })
       .then((loaded) => {
         setStatus(loaded);
-        setDraft((current) => current ?? loaded.config);
+        setDraft((current) => current ?? { ...loaded.config, agents: loaded.config.agents ?? [] });
       })
       .catch((err) => setError(String(err)));
 
@@ -61,6 +80,14 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
     setDraft({ ...draft, ...patch });
     setSaved(null);
   };
+  const setAgent = (index: number, patch: Partial<AgentWatch>) =>
+    update({ agents: draft.agents.map((a, i) => (i === index ? { ...a, ...patch } : a)) });
+  const agentLook = (name: string) => {
+    const at = status?.agent_runs?.[name.trim()];
+    const note = status?.agent_notes?.[name.trim()];
+    if (note) return note;
+    return at ? `Last looked at ${new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : "Hasn't looked yet.";
+  };
   const setSchedule = (index: number, patch: Partial<WatchSchedule>) =>
     update({ schedules: draft.schedules.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
 
@@ -68,7 +95,7 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
     if (!draft) return;
     setError(null);
     try {
-      await invoke("watch_save", { project: projectRoot, config: draft });
+      await invoke("watch_save", { project: projectRoot, config: clean(draft) });
       setSaved("Saved.");
     } catch (err) {
       setError(String(err));
@@ -76,9 +103,10 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
   }
 
   async function checkNow() {
+    if (!draft) return;
     setError(null);
     try {
-      await invoke("watch_save", { project: projectRoot, config: draft });
+      await invoke("watch_save", { project: projectRoot, config: clean(draft) });
       const started = await invoke<number>("watch_tick", {
         project: projectRoot,
         utcOffsetMins: -new Date().getTimezoneOffset(),
@@ -125,6 +153,73 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
           />
         </div>
       )}
+
+      <h4>Watchers that read</h4>
+      <p className="muted">
+        Haiku reads through your own tools (an email connector, say) on an interval and reports only what your rule
+        says counts. Each look is one short run on your Claude subscription, skipped when the usage window is nearly
+        spent. It can only use the tools you list here, and Meridian refuses any that send, reply, delete or change
+        things. Not sure of the names? Ask the head agent which email tools it has.
+      </p>
+      {draft.agents.map((agent, index) => (
+        <div key={index} className="watchers-schedule">
+          <div className="watchers-schedule-row">
+            <input aria-label="Name" placeholder="Name" value={agent.name} onChange={(event) => setAgent(index, { name: event.target.value })} />
+            <label className="watchers-inline">
+              every
+              <input
+                type="number"
+                min={5}
+                aria-label="Minutes between looks"
+                value={agent.every_mins}
+                onChange={(event) => setAgent(index, { every_mins: Math.max(5, Number(event.target.value) || 5) })}
+              />
+              min
+            </label>
+            <ModeSelect label="When it finds something" value={agent.mode} onChange={(mode) => setAgent(index, { mode })} />
+            <button
+              className="secondary"
+              aria-label={`Remove ${agent.name || "watcher"}`}
+              onClick={() => update({ agents: draft.agents.filter((_, i) => i !== index) })}
+            >
+              Remove
+            </button>
+          </div>
+          <label className="watchers-field">
+            Look at
+            <input value={agent.look} placeholder="Emails that arrived in my inbox." onChange={(event) => setAgent(index, { look: event.target.value })} />
+          </label>
+          <label className="watchers-field">
+            What counts
+            <textarea rows={2} value={agent.rule} onChange={(event) => setAgent(index, { rule: event.target.value })} />
+          </label>
+          <label className="watchers-field">
+            Then ask the head agent to
+            <input value={agent.act} onChange={(event) => setAgent(index, { act: event.target.value })} />
+          </label>
+          <label className="watchers-field">
+            Tools it may use (read-only, comma-separated)
+            <input
+              className="mono"
+              placeholder="mcp__gmail__search_threads, mcp__gmail__get_thread"
+              value={agent.tools.join(", ")}
+              onChange={(event) => setAgent(index, { tools: event.target.value.split(",").map((t) => t.trim()) })}
+              spellCheck={false}
+            />
+          </label>
+          <span className="muted watchers-status">{agentLook(agent.name)}</span>
+        </div>
+      ))}
+      <div className="watchers-add">
+        {!draft.agents.some((a) => a.name === "Business email") && (
+          <button className="secondary" onClick={() => update({ agents: [...draft.agents, emailWatch()] })}>
+            Add an email watcher
+          </button>
+        )}
+        <button className="secondary" onClick={() => update({ agents: [...draft.agents, blankWatch()] })}>
+          Add another
+        </button>
+      </div>
 
       <h4>Schedules</h4>
       {draft.schedules.length === 0 && (

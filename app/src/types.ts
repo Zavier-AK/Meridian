@@ -882,6 +882,17 @@ export type WatchSchedule = {
   mode: WatchMode;
 };
 
+export type AgentWatch = {
+  name: string;
+  every_mins: number;
+  look: string;
+  rule: string;
+  act: string;
+  tools: string[];
+  mode: WatchMode;
+  model: string;
+};
+
 export type WatchConfig = {
   enabled: boolean;
   interval_mins: number;
@@ -890,11 +901,12 @@ export type WatchConfig = {
   issue_label: string;
   reviews: WatchMode;
   schedules: WatchSchedule[];
+  agents: AgentWatch[];
 };
 
 export type WatchFinding = {
   id: string;
-  source: "ci" | "issue" | "review" | "schedule";
+  source: "ci" | "issue" | "review" | "schedule" | "agent";
   title: string;
   summary: string;
   detail: string;
@@ -910,4 +922,6 @@ export type WatchStatus = {
   findings: WatchFinding[];
   last_poll: number;
   note: string | null;
+  agent_runs: Record<string, number>;
+  agent_notes: Record<string, string>;
 };

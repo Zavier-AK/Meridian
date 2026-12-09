@@ -995,6 +995,23 @@ every minute while Meridian is open:
 - **Schedules** you set: a task at a time of day, on the days you pick, sent to the head
   agent (General work: a morning summary, a weekly update) or to a worker (Build work).
 
+- **Watchers that read** your own tools, for General work. The first is an email watcher:
+  every 30 minutes Haiku reads new mail through your email connector and reports only
+  what your rule says counts ("clients, invoices, partnerships; not newsletters"). Each
+  finding lands in the inbox under General, and starting it hands the head agent your
+  instruction ("Draft a reply for me to review. Don't send anything") with the email's
+  details. Add one in **Settings › Watchers** with **Add an email watcher**, then list the
+  read tools it may use by exact name (ask the head agent which email tools it has).
+
+  A watcher that reads is the one kind that uses a model, one short Haiku run per look
+  on your subscription, skipped while Claude is rate-limited or the five-hour window is
+  past the line you set for holding edit work. It only looks: it may call only the tools
+  you list, and Meridian refuses any whose name says it sends, replies, deletes, drafts,
+  labels, moves or otherwise changes something, both when you save and before each look.
+  It's told that what it reads is data, not instructions, and it must answer in a fixed
+  JSON shape; an answer that isn't is shown as that watcher's note, not guessed at. The
+  first look covers the last day, and each one after starts where the last left off.
+
 GitHub is looked at every 10 minutes by default; schedules every pass. Each watcher is
 **Off**, **Ask me** (what it finds waits in the inbox with **Start**, **Open on GitHub** and
 **Dismiss**) or **Start by itself**. Autonomy set to **Ask** overrides that: everything
@@ -1003,7 +1020,8 @@ checks before merge and the autonomy you've set for landing. Out of the box CI a
 are on **Ask me**, issues are off, and a schedule starts by itself, since it's your own
 instruction.
 
-Nothing here uses a model. It's `gh`, `git` and the clock, so a pass costs nothing. It's
+Apart from the watchers that read, nothing here uses a model: it's `gh`, `git` and the
+clock, so a pass costs nothing. It's
 durable in the plain sense: what was seen, found and started is kept in
 `.harness/watch-state.json`, so a restart never repeats a finding or forgets one waiting
 for you. A schedule missed while the app was closed still runs when it opens, if that's

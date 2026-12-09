@@ -166,7 +166,7 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
           <h3>Watchers: {watch.name}</h3>
           <p className="muted">
             {watch.home
-              ? "Schedules for General work: a task sent to the head agent at a time you pick."
+              ? "General work: watchers that read your email (or anything else your tools reach) and bring you what matters, and schedules that send the head agent a task at a time you pick."
               : "What Meridian keeps an eye on here, and what it may start without asking. \"Ask me\" puts what it finds in the inbox; \"Start by itself\" starts it, unless autonomy is set to Ask."}
           </p>
           <WatchersPanel key={watch.root} projectRoot={watch.root} home={watch.home} />

@@ -20,6 +20,9 @@ pub struct WatchStatus {
     pub findings: Vec<Finding>,
     pub last_poll: i64,
     pub note: Option<String>,
+    /// Each agent watcher's last look and, when it didn't go well, why.
+    pub agent_runs: std::collections::BTreeMap<String, i64>,
+    pub agent_notes: std::collections::BTreeMap<String, String>,
 }
 
 impl Harness {
@@ -35,6 +38,8 @@ impl Harness {
             findings: state.findings,
             last_poll: state.last_poll,
             note: state.note,
+            agent_runs: state.agent_runs,
+            agent_notes: state.agent_notes,
         })
     }
 
@@ -79,8 +84,67 @@ impl Harness {
             found.extend(look.findings.into_iter().filter(|f| !state.has_seen(&f.id)));
         }
 
-        let ask_everything = self.autonomy().await == crate::autonomy::Autonomy::Ask;
         let mut deliveries = Vec::new();
+        self.take_findings(&mut state, found, &mut deliveries).await;
+
+        // Agent watchers run outside the lock: a model run takes seconds, and a Dismiss
+        // clicked meanwhile shouldn't wait on it. Their turn is marked first, so a second
+        // pass doesn't start the same look.
+        let due: Vec<(watch::AgentWatch, i64)> = watch::due_agents(&config, &state, now, force)
+            .into_iter()
+            .map(|(agent, since)| (agent.clone(), since))
+            .collect();
+        for (agent, _) in &due {
+            state.agent_runs.insert(agent.name.trim().to_string(), now);
+        }
+        state.save(&root)?;
+        drop(_pass);
+        if due.is_empty() {
+            return Ok(deliveries);
+        }
+
+        let window_full = self.claude_window_nearly_spent().await;
+        let mut looked = Vec::new();
+        for (agent, since) in due {
+            let outcome = match &window_full {
+                Some(why) => Err(anyhow::anyhow!("skipped: {why}")),
+                None => self.run_agent_watch(&agent, since).await,
+            };
+            looked.push((agent, outcome));
+        }
+
+        let _pass = self.watch_pass.lock().await;
+        let mut state = WatchState::load(&root);
+        let mut found = Vec::new();
+        for (agent, outcome) in looked {
+            let name = agent.name.trim().to_string();
+            match outcome {
+                Ok(hits) => {
+                    state.agent_notes.remove(&name);
+                    found.extend(
+                        hits.iter()
+                            .map(|hit| watch::agent_finding(&agent, hit, now))
+                            .filter(|f| !state.has_seen(&f.id)),
+                    );
+                }
+                Err(err) => {
+                    state.agent_notes.insert(name, format!("{err:#}"));
+                }
+            }
+        }
+        self.take_findings(&mut state, found, &mut deliveries).await;
+        state.save(&root)?;
+        Ok(deliveries)
+    }
+
+    /// Keep new findings, starting the ones that may start by themselves.
+    async fn take_findings(
+        self: &Arc<Self>,
+        state: &mut WatchState,
+        found: Vec<Finding>,
+        deliveries: &mut Vec<HeadDelivery>,
+    ) {
+        let ask_everything = self.autonomy().await == crate::autonomy::Autonomy::Ask;
         for mut finding in found {
             if finding.auto && !ask_everything {
                 match self.start_action(&finding).await {
@@ -105,8 +169,73 @@ impl Harness {
             state.add(finding.clone());
             self.record(HarnessEvent::WatchUpdated { finding }).await;
         }
-        state.save(&root)?;
-        Ok(deliveries)
+    }
+
+    /// Why Claude shouldn't spend on a watcher now, when it shouldn't: rate-limited, or
+    /// its five-hour window past the line set for holding edit work.
+    async fn claude_window_nearly_spent(&self) -> Option<String> {
+        if self.is_rate_limited("claude").await {
+            return Some("Claude is rate-limited right now".into());
+        }
+        let threshold = self.registry.read().await.limits.hold_at_window_percent;
+        let (_, windows) = self.claude_quota_snapshot().await?;
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        crate::quota::hold_until(&windows, threshold, now).map(|(used, _)| {
+            format!("Claude's five-hour window is {used:.0}% used; it looks again after the reset")
+        })
+    }
+
+    /// One look by an agent watcher: a short run of its model with only its own tools,
+    /// answering in the fixed JSON shape.
+    async fn run_agent_watch(
+        &self,
+        agent: &watch::AgentWatch,
+        since: i64,
+    ) -> Result<Vec<watch::AgentHit>> {
+        use crate::roles::{Isolation, Provider, Role};
+        let tools: Vec<String> = agent
+            .tools
+            .iter()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect();
+        // Checked again here, not only on save: the file can be edited by hand.
+        if let Some(why) = tools.iter().find_map(|t| watch::refuse_tool(t)) {
+            bail!("{why}");
+        }
+        let spec = crate::agents::WorkerSpec {
+            run_id: format!("watch-{}", Uuid::new_v4().simple()),
+            role_name: "watcher".into(),
+            role: Role {
+                provider: Provider::Claude,
+                model: Some(agent.model.trim().to_string()).filter(|m| !m.is_empty()),
+                isolation: Isolation::None,
+                tools,
+                brief: None,
+                permission_mode: None,
+                base_url: None,
+                provider_opts: Default::default(),
+                fallback_role: None,
+                max_turns: Some(12),
+            },
+            task: watch::agent_prompt(agent, since),
+            cwd: self.watch_root(),
+            context_files: Vec::new(),
+            extras: self.extras_snapshot().await,
+            resume_session_id: None,
+        };
+        // Its own sink: a watcher's transcript isn't the conversation's.
+        let (sink, _events) = tokio::sync::mpsc::unbounded_channel();
+        let outcome = tokio::time::timeout(
+            std::time::Duration::from_secs(180),
+            crate::agents::claude::run(&spec, &sink),
+        )
+        .await
+        .context("the look took longer than three minutes")??;
+        if outcome.is_error {
+            bail!("the look failed: {}", outcome.text.trim());
+        }
+        watch::parse_agent_answer(&outcome.text)
     }
 
     /// Start a finding by hand. A delegation starts here; a message for the head agent
