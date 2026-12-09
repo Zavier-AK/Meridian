@@ -893,8 +893,9 @@ cd app && npm install && npm run tauri dev
 cd app/voice-sidecar && npm install        # optional: Laya, the browser and the natural voice
 ```
 
-**Installed, it opens like any app.** `scripts/install-mac.sh` pulls the latest code,
-builds a release bundle, quits a running Meridian, replaces `/Applications/Meridian.app`
+**Installed, it opens like any app.** `scripts/install-mac.sh` updates the checkout to
+the latest `main` (switching to it from any other branch, with uncommitted changes set
+aside in a git stash), builds a release bundle, quits a running Meridian, replaces `/Applications/Meridian.app`
 and opens it. Keep it in the Dock from there. Your projects, settings and notes carry
 over between versions, because they don't live in the app.
 
