@@ -57,8 +57,29 @@ pub(crate) struct SideChat {
     /// The Claude conversation to carry on, once there is one.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Which brief that conversation was started with. The brief only goes with a
+    /// conversation's first message, so one started under an older brief never learns
+    /// what changed (that it can use `gh`, say) and keeps repeating what it said before.
+    #[serde(default)]
+    pub brief_id: Option<String>,
     #[serde(default)]
     pub messages: Vec<SideMessage>,
+}
+
+/// A short fingerprint of a brief, to tell when it changed.
+fn brief_id(brief: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    brief.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+/// The conversation to carry on: none when it was started under another brief. The
+/// messages stay on screen; only the model's memory of them starts over.
+fn resumable(chat: &SideChat, brief: &str) -> Option<String> {
+    (chat.brief_id.as_deref() == Some(brief_id(brief).as_str()))
+        .then(|| chat.session_id.clone())
+        .flatten()
 }
 
 fn path_for(project_root: &Path) -> PathBuf {
@@ -129,16 +150,22 @@ pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<
         is_error: false,
     });
 
+    let brief = brief_for(&root).await;
+    let resume = resumable(&chat, &brief);
+    if resume.is_none() {
+        chat.session_id = None;
+    }
+    chat.brief_id = Some(brief_id(&brief));
     let spec = WorkerSpec {
         run_id: format!("side-{}", chat.messages.len()),
         role_name: "side chat".into(),
-        role: role(brief_for(&root).await),
+        role: role(brief),
         task: text,
         // Read-only by its tools, so it reads the project itself, not a worktree.
         cwd: root.clone(),
         context_files: Vec::new(),
         extras: Default::default(),
-        resume_session_id: chat.session_id.clone(),
+        resume_session_id: resume,
     };
     // Nobody watches the side chat's tool calls; only its answer is shown.
     let (sink, _events) = tokio::sync::mpsc::unbounded_channel();
@@ -176,6 +203,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_conversation_started_under_an_older_brief_starts_over() {
+        let mut chat = SideChat {
+            session_id: Some("s-1".into()),
+            brief_id: None,
+            messages: Vec::new(),
+        };
+        // From before briefs were tracked: started over, so it hears what it can do now.
+        assert_eq!(resumable(&chat, "new brief"), None);
+        chat.brief_id = Some(brief_id("new brief"));
+        assert_eq!(resumable(&chat, "new brief").as_deref(), Some("s-1"));
+        assert_eq!(resumable(&chat, "a changed brief"), None);
+    }
+
+    #[test]
     fn the_role_can_only_read() {
         let role = role(BRIEF.into());
         let tools = role.effective_tools();
@@ -207,6 +248,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let chat = SideChat {
             session_id: Some("abc".into()),
+            brief_id: None,
             messages: vec![SideMessage {
                 from: "you".into(),
                 text: "hi".into(),
