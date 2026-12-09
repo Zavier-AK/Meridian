@@ -940,6 +940,32 @@ visibly apart because conflating them would be worse than showing nothing:
 Quota states are `available`, `stale` and `missing`, borrowed from Codex's own `/status`.
 A meter that says unknown is more useful than one that says 0%.
 
+## Routing
+
+Every message is sorted before the head agent reads it, into one of three lanes:
+**Question** (needs an answer, not work), **General** (the head agent's own work:
+writing, planning, email, research) or **Build** (software work for the workers, with a
+suggested role and a risk level).
+
+1. **Plain rules go first.** They're instant and free, and they give the same answer
+   every time. A message that mentions code, files or tests is Build. One about email,
+   drafts or marketing is General. A short question that doesn't ask for work is a
+   Question. Payments, auth, migrations, deletion, secrets and production make it high
+   risk.
+2. **The newest Haiku takes what the rules can't settle.** It runs through the `claude`
+   CLI on your subscription, with no tools, and must answer in a fixed JSON shape. If it
+   takes longer than 6 seconds, or its answer can't be read, the message goes to the head
+   agent unrouted, as it always did.
+
+The head agent sees the route as one line under your message, marked as a suggestion
+from a classifier, and the chat shows it under your message too. With **Answer quick
+questions in the side chat** on, a Question goes to the [side chat](#the-chat) instead,
+so it never costs the head agent context. All three switches are in **Settings ›
+Routing**.
+
+The model step sits behind one interface (`router::Decider` in `harness-core`), so a
+local model or a hosted decision model can replace Haiku without touching the rules.
+
 ## The chat
 
 - **Keep typing while it works.** Enter while the head agent is mid-turn queues the

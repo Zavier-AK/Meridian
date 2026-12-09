@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import type { ChatItem, PermissionAnswer } from "./types";
+import type { ChatItem, PermissionAnswer, Route } from "./types";
 import { compactTokens } from "./types";
 import { MeridianMark } from "./Brand";
 import { MAX_IMAGES, imageFiles, prepareImage, type ChatImage } from "./images";
@@ -196,6 +196,14 @@ export default function HeadChat({
                     </span>
                   ) : null}
                   {item.text}
+                  {item.route && (
+                    <span
+                      className="bubble-route"
+                      title={`Routed by ${item.route.source === "rules" ? "the rules" : "Haiku"} in ${item.route.millis} ms: ${item.route.reason}`}
+                    >
+                      {routeLabel(item.route)}
+                    </span>
+                  )}
                 </div>
               );
             case "shots":
@@ -515,4 +523,10 @@ function PermissionCard({
       )}
     </div>
   );
+}
+
+/** "Build · builder · high risk", for the line under a routed message. */
+function routeLabel(route: Route): string {
+  const lane = route.lane === "build" ? "Build" : route.lane === "general" ? "General" : "Question";
+  return [lane, route.role, route.risk === "low" ? null : `${route.risk} risk`].filter(Boolean).join(" · ");
 }

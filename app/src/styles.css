@@ -2101,3 +2101,6 @@ button.shot-lightbox-close {
 .side-chat-handoff { align-self: flex-start; font-size: 12.5px; }
 .side-chat-ask { display: flex; gap: 8px; align-items: flex-end; }
 .side-chat-ask textarea { flex: 1; resize: none; font-size: 13px; }
+
+/* The router's decision, under the person's message. */
+.bubble-route { display: block; margin-top: 6px; font-size: 11px; letter-spacing: 0.02em; color: var(--muted); opacity: 0.85; }

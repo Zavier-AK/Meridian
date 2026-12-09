@@ -12,6 +12,7 @@ pub(crate) async fn send_turn(
     text: String,
     images: Option<Vec<harness_core::attachments::ImageInput>>,
     project: Option<String>,
+    route: Option<harness_core::router::Route>,
 ) -> Result<(), String> {
     let key = key_for(&state, project).await?;
     let mut projects = state.projects.lock().await;
@@ -23,7 +24,7 @@ pub(crate) async fn send_turn(
         return Err("that project's head agent is suspended; open the project first".into());
     };
     orchestrator
-        .send_with_images(&text, images.as_deref().unwrap_or_default())
+        .send_routed(&text, images.as_deref().unwrap_or_default(), route.as_ref())
         .await
         .map_err(|e| format!("{e:#}"))
 }
