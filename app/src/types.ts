@@ -34,6 +34,7 @@ export type HarnessEvent =
   | { type: "subagent_started"; run_id: string; task_id: string; tool_use_id: string; subagent_type: string; description: string }
   | { type: "worker_spawned"; worker_id: string; role: string; provider: string; model: string | null; isolation: string; cwd: string; number?: number; task?: string }
   | { type: "worker_status_changed"; worker_id: string; status: WorkerStatus }
+  | { type: "watch_updated"; finding: WatchFinding }
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
@@ -866,3 +867,47 @@ export type PluginCommandOutput = {
 export function pluginTitle(plugin: Plugin): string {
   return plugin.manifest?.title || plugin.manifest?.name || plugin.key.split(":")[1] || plugin.key;
 }
+
+/** Mirrors `harness_core::watch`. */
+export type WatchMode = "off" | "ask" | "auto";
+
+export type WatchSchedule = {
+  name: string;
+  /** Local time, HH:MM. */
+  at: string;
+  /** mon … sun; empty is every day. */
+  days: string[];
+  to: "head" | "build";
+  task: string;
+  mode: WatchMode;
+};
+
+export type WatchConfig = {
+  enabled: boolean;
+  interval_mins: number;
+  ci: WatchMode;
+  issues: WatchMode;
+  issue_label: string;
+  reviews: WatchMode;
+  schedules: WatchSchedule[];
+};
+
+export type WatchFinding = {
+  id: string;
+  source: "ci" | "issue" | "review" | "schedule";
+  title: string;
+  summary: string;
+  detail: string;
+  url: string | null;
+  action: { type: "delegate"; role: string | null; task: string } | { type: "head"; text: string };
+  auto: boolean;
+  state: { state: "waiting" } | { state: "started"; worker_id: string | null } | { state: "dismissed" };
+  found_at: number;
+};
+
+export type WatchStatus = {
+  config: WatchConfig;
+  findings: WatchFinding[];
+  last_poll: number;
+  note: string | null;
+};

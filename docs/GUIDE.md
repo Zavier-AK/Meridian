@@ -979,6 +979,42 @@ Routing**.
 The model step sits behind one interface (`router::Decider` in `harness-core`), so a
 local model or a hosted decision model can replace Haiku without touching the rules.
 
+## Watchers
+
+Watchers start work without being asked. Each open project, Home included, gets a pass
+every minute while Meridian is open:
+
+- **CI goes red on your branch.** The latest run of each workflow on the branch you're on
+  failed. The finding carries the end of the failing log, and starting it hands a worker
+  the task of finding the root cause, with no skipping or loosening tests.
+- **Issues labelled `meridian`** (the label is yours to change). Each open one becomes a
+  task for a worker.
+- **A reviewer asks for changes** on a pull request Meridian opened (its branch starts
+  `meridian/`). This one goes to the head agent as a message, because the work belongs on
+  that pull request's branch.
+- **Schedules** you set: a task at a time of day, on the days you pick, sent to the head
+  agent (General work: a morning summary, a weekly update) or to a worker (Build work).
+
+GitHub is looked at every 10 minutes by default; schedules every pass. Each watcher is
+**Off**, **Ask me** (what it finds waits in the inbox with **Start**, **Open on GitHub** and
+**Dismiss**) or **Start by itself**. Autonomy set to **Ask** overrides that: everything
+waits. Work a watcher starts is ordinary work: it goes through the usage-window hold, the
+checks before merge and the autonomy you've set for landing. Out of the box CI and reviews
+are on **Ask me**, issues are off, and a schedule starts by itself, since it's your own
+instruction.
+
+Nothing here uses a model. It's `gh`, `git` and the clock, so a pass costs nothing. It's
+durable in the plain sense: what was seen, found and started is kept in
+`.harness/watch-state.json`, so a restart never repeats a finding or forgets one waiting
+for you. A schedule missed while the app was closed still runs when it opens, if that's
+within 12 hours of its time on the same day. Settings live in `.harness/watchers.json`,
+edited under **Settings › Watchers**, where **Check now** runs a pass straight away and the
+last look at GitHub is shown, with the reason when it couldn't look (no `gh`, signed out,
+no GitHub remote).
+
+A message for a head agent that is suspended goes back to waiting, with that reason,
+rather than looking done.
+
 ## The chat
 
 - **Keep typing while it works.** Enter while the head agent is mid-turn queues the
@@ -991,7 +1027,8 @@ local model or a hosted decision model can replace Haiku without touching the ru
   carry on as before.
 - **The inbox** is the home pane and lists everything waiting on you, answered in place:
   the head agent asking to do something, delegations to approve, changes to review, a plan
-  to run, work held for the usage window, a night shift's report. It's sorted for triage.
+  to run, what a [watcher](#watchers) found, work held for the usage window, a night shift's
+  report. It's sorted for triage.
   Whatever blocks an agent comes first, then changes that need judgment (high risk,
   unverified or a failed check), then medium risk, then low-risk verified changes, and
   changes still being checked come last. When two or more changes are low risk, verified

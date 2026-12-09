@@ -11,6 +11,8 @@ mod night_shift;
 mod plans;
 mod revisions;
 mod verification;
+mod watching;
+pub use watching::{HeadDelivery, WatchStatus};
 mod workers;
 
 use anyhow::{bail, Context, Result};
@@ -74,6 +76,8 @@ pub struct Harness {
     cancels: RwLock<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     /// One release per worker held for the usage window, so the person can start it now.
     holds: RwLock<HashMap<String, Arc<tokio::sync::Notify>>>,
+    /// One watcher pass at a time, so a timer and a click never find the same thing twice.
+    watch_pass: Mutex<()>,
     /// The latest subscription quota Claude reported, with when it arrived.
     claude_quota: RwLock<Option<(i64, Vec<crate::quota::QuotaWindow>)>>,
     /// Skills and MCP servers from the Tools & Skills tab. Read per delegation, so a
@@ -176,6 +180,7 @@ impl Harness {
             orchestrator_run: RwLock::new(None),
             cancels: RwLock::new(HashMap::new()),
             holds: RwLock::new(HashMap::new()),
+            watch_pass: Mutex::new(()),
             claude_quota: RwLock::new(None),
             extras: RwLock::new(Default::default()),
             notes: RwLock::new(None),

@@ -15,8 +15,8 @@ export type InboxAction = {
 
 export type InboxItem = {
   key: string;
-  /** What is waiting, which sets the order: asks first, then approvals, reviews, plans, held work, reports. */
-  kind: "ask" | "approve" | "review" | "plan" | "held" | "night";
+  /** What is waiting, which sets the order: asks, approvals, watcher findings, reviews, plans, held work, reports. */
+  kind: "ask" | "approve" | "watch" | "review" | "plan" | "held" | "night";
   /** Order within a kind, lowest first: a change that needs judgment before one that only needs a yes. */
   rank?: number;
   /** Set on a change that is safe to land without reading: low risk, verified, every check passed. */
@@ -37,10 +37,11 @@ export type InboxItem = {
 
 export type InboxRunning = { id: string; role: string; doing: string };
 
-const ORDER: Record<InboxItem["kind"], number> = { ask: 0, approve: 1, review: 2, plan: 3, held: 4, night: 5 };
+const ORDER: Record<InboxItem["kind"], number> = { ask: 0, approve: 1, watch: 2, review: 3, plan: 4, held: 5, night: 6 };
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   ask: "Asking",
   approve: "To approve",
+  watch: "Found",
   review: "To review",
   plan: "Plan",
   held: "Held",

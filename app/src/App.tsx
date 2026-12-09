@@ -58,6 +58,8 @@ import type {
   WorkerActivity,
   Verification,
   VerificationReport,
+  WatchFinding,
+  WatchStatus,
 } from "./types";
 
 export default function App() {
@@ -80,6 +82,7 @@ export default function App() {
   const subagentRoles = useRef<Record<string, string>>({});
   /** The project's night shift: running, or the last one's report. */
   const [night, setNight] = useState<NightReport | null>(null);
+  const [findings, setFindings] = useState<WatchFinding[]>([]);
   const [nightGoal, setNightGoal] = useState<{ goal: string | null; at: number } | null>(null);
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [voiceOn, setVoiceOn] = useState(false);
@@ -217,6 +220,37 @@ export default function App() {
       })
       .catch(() => setPlan(null));
   }, [session?.project_root]);
+
+  // What the watchers found in this project, re-read when another comes to the front.
+  useEffect(() => {
+    if (!session?.project_root) return;
+    invoke<WatchStatus>("watch_status")
+      .then((status) => setFindings(status.findings))
+      .catch(() => setFindings([]));
+  }, [session?.project_root]);
+
+  // The watchers' clock: one pass a minute for every open project, home included. Each
+  // pass checks schedules; GitHub only as often as that project's watchers say.
+  const projectsRef = useRef<ProjectView[]>([]);
+  projectsRef.current = projects;
+  const sessionRoot = session?.project_root;
+  useEffect(() => {
+    if (!sessionRoot) return;
+    const tick = () => {
+      const roots = projectsRef.current.length > 0 ? projectsRef.current.map((p) => p.project_root) : [sessionRoot];
+      const utcOffsetMins = -new Date().getTimezoneOffset();
+      for (const project of roots) {
+        // A watcher that can't look says why in Settings; the clock keeps going.
+        void invoke("watch_tick", { project, utcOffsetMins, force: false }).catch(() => {});
+      }
+    };
+    const first = window.setTimeout(tick, 5_000);
+    const every = window.setInterval(tick, 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(every);
+    };
+  }, [sessionRoot]);
 
   useEffect(() => {
     if (!session?.project_root) return;
@@ -613,6 +647,11 @@ export default function App() {
           void notifyIfAway("The head agent proposed a plan", incoming.title);
         }
       }
+      if (payload.type === "watch_updated") {
+        const incoming = payload.finding;
+        setFindings((prev) => [incoming, ...prev.filter((f) => f.id !== incoming.id)]);
+        if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
+      }
       if (payload.type === "night_updated") {
         const incoming = payload.report;
         setNight(incoming);
@@ -927,6 +966,14 @@ export default function App() {
     }
   }
 
+  async function watchAct(command: "watch_start" | "watch_dismiss", id: string) {
+    try {
+      await invoke(command, { id });
+    } catch (err) {
+      setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+    }
+  }
+
   async function startHeld(workerId: string) {
     try {
       await invoke("start_held_worker", { workerId });
@@ -1155,6 +1202,39 @@ export default function App() {
       }
       return [];
     }),
+    ...findings
+      .filter((finding) => finding.state.state === "waiting")
+      .map((finding): InboxItem => {
+        const toHead = finding.action.type === "head";
+        const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule" }[finding.source];
+        return {
+          key: `watch-${finding.id}`,
+          kind: "watch",
+          category: toHead && finding.source === "schedule" ? "general" : "build",
+          // Red CI before an issue before a review before a schedule.
+          rank: { ci: 0, issue: 1, review: 2, schedule: 3 }[finding.source],
+          title: finding.title,
+          sub: `${source} · ${finding.summary}`,
+          meta: finding.url ?? undefined,
+          evidence: [
+            {
+              label: "Goes to",
+              value: toHead ? "the head agent, as a message" : `a worker (${(finding.action.type === "delegate" && finding.action.role) || "the default role"})`,
+              tone: "info" as const,
+            },
+          ],
+          body: finding.detail || undefined,
+          actions: [
+            {
+              label: toHead ? "Send to the head agent" : finding.source === "ci" ? "Start a fix" : "Start",
+              primary: true,
+              run: () => void watchAct("watch_start", finding.id),
+            },
+            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
+            { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id) },
+          ],
+        };
+      }),
     ...(plan?.status === "draft"
       ? [{
           key: `plan-${plan.id}`,
@@ -1530,6 +1610,11 @@ export default function App() {
                 setVoiceOn(saved.voice.enabled);
               }}
               onClose={() => setView("session")}
+              watch={{
+                root: session.project_root,
+                name: session.home ? "Home" : (session.project_root.split("/").filter(Boolean).pop() ?? session.project_root),
+                home: !!session.home,
+              }}
               project={
                 session.home
                   ? null
