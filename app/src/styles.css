@@ -2132,3 +2132,38 @@ button.shot-lightbox-close {
 .watchers-field input, .watchers-field textarea { width: 100%; color: var(--text); }
 .watchers-status { font-size: 12px; }
 .watchers-add { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* One project's page: a view of it, not a separate chat. */
+.scope-clear {
+  margin-left: 4px; width: 18px; height: 18px; padding: 0; line-height: 1;
+  border-radius: 50%; border: 0; background: transparent; color: var(--muted); cursor: pointer;
+}
+.scope-clear:hover { color: var(--text); background: var(--hairline); }
+.project-page { display: flex; justify-content: center; padding: 36px 24px 48px; }
+.project-column { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 26px; }
+.project-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.project-head h1 { margin: 0; font-size: 22px; font-weight: 600; }
+.project-path { margin: 4px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.project-head-actions { display: flex; gap: 8px; flex: none; }
+.project-ask { display: flex; gap: 8px; }
+.project-ask input { flex: 1; min-width: 0; }
+.project-page section h2 {
+  margin: 0 0 10px; font-size: 11px; font-weight: 600; text-transform: uppercase;
+  letter-spacing: 0.06em; color: var(--muted);
+}
+.project-page section > p { margin: 0; font-size: 13px; }
+.project-workers { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--hairline); }
+.project-workers li { border-bottom: 1px solid var(--hairline); }
+.project-workers button {
+  width: 100%; display: flex; gap: 12px; align-items: baseline; padding: 10px 6px;
+  background: none; border: 0; color: inherit; text-align: left; cursor: pointer; font: inherit;
+}
+.project-workers button:hover { background: var(--hairline); }
+.project-worker-role { flex: none; font-weight: 500; }
+.project-worker-task { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.project-changes { border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; }
+.project-history summary { cursor: pointer; font-size: 13px; }
+.project-history ol { list-style: none; margin: 12px 0 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.project-history li { font-size: 13px; }
+.project-history li p { margin: 2px 0 0; white-space: pre-wrap; }
+.project-history li.you p { color: var(--muted); }

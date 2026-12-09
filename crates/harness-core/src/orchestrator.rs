@@ -54,15 +54,6 @@ pub fn is_home(project_root: &Path) -> bool {
     project_root.join(HOME_MARKER).is_file()
 }
 
-/// What the head agent is told when it runs in the home folder.
-pub const HOME_BRIEF: &str =
-    "\n\nWhere you are: Meridian's home space, the chat the person lands in \
-     when they open the app. It is not one of their projects; it is a folder of its own for \
-     whatever they ask that has no project yet. Answer questions directly here, and for \
-     something to be made (a script, a page, a small tool) delegate it as usual: it is \
-     built in this folder. When they talk about an existing project of theirs, tell them \
-     to open its folder with “Open a project” in the sidebar so the work happens there.";
-
 /// What the head agent is told about GitHub, from what `gh` can do on this machine.
 pub fn github_brief(state: crate::publish::GhState, login: Option<&str>) -> String {
     use crate::publish::GhState;
@@ -401,7 +392,11 @@ impl Orchestrator {
         }
         brief.push_str(&github_brief_for(project_root).await);
         if is_home(project_root) {
-            brief.push_str(HOME_BRIEF);
+            let projects = match harness.directory().await {
+                Some(directory) => directory.names().await,
+                None => Vec::new(),
+            };
+            brief.push_str(&crate::directory::head_brief(&projects));
         }
 
         let run_id = format!("orchestrator-{}", harness.session_id());
@@ -664,13 +659,14 @@ mod tests {
 
     #[test]
     fn tool_surface_stays_small_to_keep_the_context_floor_down() {
-        // Three read tools plus twelve harness tools (the six delegation tools, `revise`,
-        // `propose_plan`, search/read/write for notes, and `screenshot`). If this grows, the
-        // per-session floor grows with it, so the assertion is a tripwire rather than
-        // trivia.
+        // Three read tools plus fourteen harness tools (the six delegation tools, `revise`,
+        // `propose_plan`, search/read/write for notes, `screenshot`, and `list_projects` and
+        // `add_project`, which let one head agent stand in for one per project). If this
+        // grows, the per-session floor grows with it, so the assertion is a tripwire rather
+        // than trivia.
         // The GitHub read rules are permissions for `Bash`, not tools of their own.
         let tools = orchestrator_role(None, None).effective_tools();
-        assert_eq!(tools.iter().filter(|t| !t.starts_with("Bash(")).count(), 15);
+        assert_eq!(tools.iter().filter(|t| !t.starts_with("Bash(")).count(), 17);
     }
 
     #[test]

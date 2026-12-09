@@ -73,6 +73,9 @@ pub struct AppState {
     /// is in front.
     projects: Mutex<HashMap<String, Session>>,
     active: Mutex<Option<String>>,
+    /// The projects the one head agent works across. Home's engine holds it; every
+    /// other project is entered in it as it opens.
+    directory: harness_core::directory::Directory,
     preview: std::sync::Mutex<Option<Webview>>,
 }
 
@@ -89,9 +92,8 @@ struct Session {
     model: Option<String>,
 }
 
-/// The head agent is the expensive part of a project: a live `claude -p` process holding
-/// the context floor. A project the user is not looking at should not be paying for one,
-/// but its engine, worktrees and history stay put so switching back is cheap.
+/// The head agent: a live `claude -p` process holding the context floor. Only the home
+/// folder has one; every other project is `Suspended` for good, and worked through it.
 enum Head {
     Live(Box<Orchestrator>),
     /// Shut down. The backend conversation id is in the project's own store, so resuming
@@ -102,29 +104,6 @@ enum Head {
 impl Session {
     fn is_live(&self) -> bool {
         matches!(self.head, Head::Live(_))
-    }
-
-    async fn has_running_workers(&self) -> bool {
-        self.harness
-            .workers()
-            .await
-            .iter()
-            .any(|worker| !worker.status.is_terminal())
-    }
-
-    /// Shut the head agent down, keeping everything else. Refuses while workers are still
-    /// running: their results are reported through this session.
-    async fn suspend(&mut self) -> bool {
-        if self.has_running_workers().await {
-            return false;
-        }
-        if let Head::Live(orchestrator) = std::mem::replace(&mut self.head, Head::Suspended) {
-            if let Err(error) = orchestrator.shutdown().await {
-                tracing::warn!("head agent did not shut down cleanly: {error:#}");
-            }
-            return true;
-        }
-        false
     }
 }
 
@@ -185,6 +164,7 @@ pub fn run() {
             commands::sessions::reopen_projects,
             commands::projects::make_first_commit,
             commands::projects::open_home,
+            commands::projects::add_project,
             commands::workers::worker_snapshot,
             commands::sessions::new_conversation,
             commands::extensions::checks_settings,

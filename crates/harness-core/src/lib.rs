@@ -15,6 +15,7 @@ pub mod attachments;
 pub mod autonomy;
 pub mod availability;
 pub mod detection;
+pub mod directory;
 pub mod engine;
 pub mod event;
 pub mod extensions;

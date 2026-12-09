@@ -1,6 +1,6 @@
 //! Talking to the head agent: turns, images, permission answers and the chat's history.
 
-use crate::commands::sessions::key_for;
+use crate::commands::sessions::{head_key, key_for};
 use crate::{AppState, Head};
 use harness_core::agents::claude::PermissionDecision;
 use harness_core::event::HarnessEvent;
@@ -14,14 +14,18 @@ pub(crate) async fn send_turn(
     project: Option<String>,
     route: Option<harness_core::router::Route>,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    // One head agent, in home, whichever project is in front.
+    let _ = project;
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)
         .ok_or("no session for that project")?;
 
     let Head::Live(orchestrator) = &mut session.head else {
-        return Err("that project's head agent is suspended; open the project first".into());
+        return Err(
+            "the head agent is not running; use Reconnect in Settings › Claude sign-in".into(),
+        );
     };
     orchestrator
         .send_routed(&text, images.as_deref().unwrap_or_default(), route.as_ref())
@@ -69,7 +73,9 @@ pub(crate) async fn stop_turn(
     state: State<'_, AppState>,
     project: Option<String>,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    // One head agent, in home, whichever project is in front.
+    let _ = project;
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)
@@ -89,7 +95,9 @@ pub(crate) async fn answer_permission(
     request_id: String,
     decision: PermissionDecision,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    // One head agent, in home, whichever project is in front.
+    let _ = project;
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)
@@ -109,7 +117,9 @@ pub(crate) async fn head_trust(
     state: State<'_, AppState>,
     project: Option<String>,
 ) -> Result<bool, String> {
-    let key = key_for(&state, project).await?;
+    // One head agent, in home, whichever project is in front.
+    let _ = project;
+    let key = head_key(&state).await?;
     let projects = state.projects.lock().await;
     let session = projects.get(&key).ok_or("no session for that project")?;
     Ok(harness_core::permissions::trusted(&session.project_root))
@@ -124,7 +134,9 @@ pub(crate) async fn set_head_trust(
     project: Option<String>,
     on: bool,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    // One head agent, in home, whichever project is in front.
+    let _ = project;
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)

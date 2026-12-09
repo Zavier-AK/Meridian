@@ -34,20 +34,17 @@ function hue(name: string): number {
 }
 
 function projectState(project: ProjectView): string {
-  const parts = [
-    project.running_workers > 0
-      ? `${project.running_workers} running`
-      : project.live
-        ? "idle"
-        : "suspended",
-  ];
+  // Projects have no head agent of their own to be up or down; only their work shows.
+  const parts = [project.running_workers > 0 ? `${project.running_workers} running` : "idle"];
   if (project.pending_merges > 0) parts.push(`${project.pending_merges} to review`);
   return parts.join(" · ");
 }
 
 /**
  * The navigation rail: projects as tiles at the top, the app's other places at the
- * bottom. Narrow by default, so the session gets the width; it widens to show names.
+ * bottom. The first tile is everything, every project's work in one inbox; a project's
+ * tile narrows the inbox and Flow to it and opens its page. None is a separate chat:
+ * there is one head agent, and it works in all of them. Narrow by default, so the session gets the width; it widens to show names.
  *
  * Every project shows its own running and to-review counts, not just the one in
  * front: forgetting a session is still going somewhere else is the easiest way to lose
@@ -72,13 +69,17 @@ export default function ProjectRail({
         {projects.map((project, index) => (
           <li key={project.project_root}>
             <button
-              className={`rail-item rail-project ${project.active ? "active" : ""} ${project.live ? "" : "suspended"}`}
+              className={`rail-item rail-project ${project.active ? "active" : ""}`}
               onClick={() => {
                 onView("session");
                 onFocus(project.project_root);
               }}
-              title={`${project.name} — ${projectState(project)}\n${project.project_root}${index < 9 ? `\n⌘${index + 1}` : ""}`}
-              aria-label={`${project.name}, ${projectState(project)}`}
+              title={
+                project.home
+                  ? `Everything — every project's work in one inbox${index < 9 ? `\n⌘${index + 1}` : ""}`
+                  : `${project.name} — ${projectState(project)}\n${project.project_root}${index < 9 ? `\n⌘${index + 1}` : ""}`
+              }
+              aria-label={`${project.home ? "Everything" : project.name}, ${projectState(project)}`}
               aria-current={project.active ? "page" : undefined}
             >
               <span
@@ -94,7 +95,7 @@ export default function ProjectRail({
                 )}
               </span>
               <span className="rail-label">
-                <span className="rail-name">{project.name}</span>
+                <span className="rail-name">{project.home ? "Everything" : project.name}</span>
                 <span className="rail-meta">{projectState(project)}</span>
               </span>
             </button>
@@ -103,8 +104,8 @@ export default function ProjectRail({
               <button
                 className="rail-close"
                 onClick={() => onClose(project.project_root)}
-                aria-label={`Close ${project.name}`}
-                title="Close this project"
+                aria-label={`Remove ${project.name}`}
+                title="Remove from Meridian. Its folder, branches and history stay on disk."
               >
                 ×
               </button>
@@ -112,14 +113,14 @@ export default function ProjectRail({
           </li>
         ))}
         <li>
-          <button className="rail-item rail-add" onClick={onAdd} title="Open a project (⌘N)" aria-label="Open a project">
+          <button className="rail-item rail-add" onClick={onAdd} title="Add a project: pick a folder (⌘N). Or ask the head agent to make a new repository." aria-label="Add a project">
             <span className="rail-icon">
               <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
                 <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </span>
             <span className="rail-label">
-              <span className="rail-name">Open a project</span>
+              <span className="rail-name">Add a project</span>
             </span>
           </button>
         </li>

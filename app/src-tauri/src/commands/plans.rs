@@ -1,7 +1,7 @@
 //! Plans the head agent proposes, and the person's feedback on them.
 
-use crate::commands::sessions::{harness_for, key_for};
-use crate::{AppState, Head};
+use crate::commands::sessions::{harness_for, key_for, message_head, HeadMessage};
+use crate::AppState;
 use serde::Deserialize;
 use tauri::State;
 
@@ -110,11 +110,6 @@ pub(crate) async fn plan_feedback(
         serde_json::to_string(&plan.steps.iter().map(|s| &s.input).collect::<Vec<_>>())
             .unwrap_or_default()
     ));
-    match &mut session.head {
-        Head::Live(orchestrator) => orchestrator
-            .send(&message)
-            .await
-            .map_err(|e| format!("{e:#}")),
-        Head::Suspended => Err("the head agent is not running for this project".into()),
-    }
+    drop(projects);
+    message_head(&state, &key, &message, HeadMessage::Send).await
 }

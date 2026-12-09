@@ -27,8 +27,8 @@ agent.";
 /// projects, so "this repo" there answers nothing they asked about.
 const HOME_NOTE: &str = "\n\nWhere you are: Meridian's home space, a folder of its own that is \
 not one of the person's projects. Questions about \"my repos\" or \"the X repo\" are about their \
-GitHub repositories: look them up with `gh`, never answer from this folder's git history. To work \
-in one of their projects, they open its folder with “Open a project” in Meridian's sidebar.";
+GitHub repositories: look them up with `gh`, never answer from this folder's git history. Work in \
+one of their projects goes to the head agent, which works across all of them.";
 
 /// The side chat's instructions for this folder: what it can do, what `gh` can see here,
 /// and whether this is the home space.

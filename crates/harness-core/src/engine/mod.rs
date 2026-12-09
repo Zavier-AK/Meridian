@@ -115,6 +115,9 @@ pub struct Harness {
     revisions: RwLock<HashMap<String, u32>>,
     /// Pull requests opened from workers' branches.
     pull_requests: RwLock<HashMap<String, crate::publish::PullRequest>>,
+    /// The other projects, when this is the home folder's engine: the one head agent
+    /// reaches them through it. `None` everywhere else.
+    directory: RwLock<Option<crate::directory::Directory>>,
 }
 
 #[derive(Debug, Clone)]
@@ -197,7 +200,18 @@ impl Harness {
             night_stop: RwLock::new(None),
             revisions: RwLock::new(HashMap::new()),
             pull_requests: RwLock::new(HashMap::new()),
+            directory: RwLock::new(None),
         }
+    }
+
+    /// Give this engine's head agent the other projects to work in.
+    pub async fn set_directory(&self, directory: crate::directory::Directory) {
+        *self.directory.write().await = Some(directory);
+    }
+
+    /// The projects this engine's head agent can work in, if it is the home folder's.
+    pub async fn directory(&self) -> Option<crate::directory::Directory> {
+        self.directory.read().await.clone()
     }
 
     /// Replace the skills and MCP servers workers get from their next delegation on.

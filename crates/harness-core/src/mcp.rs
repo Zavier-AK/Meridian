@@ -33,6 +33,10 @@ pub struct DelegateParams {
     /// Repository-relative paths the worker should read first.
     #[serde(default)]
     pub context_files: Vec<String>,
+    /// The project to work in, by name (see list_projects). Leave it out for work in
+    /// the home folder, which belongs to no project.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -44,11 +48,19 @@ pub struct PlanParams {
     pub summary: String,
     /// The steps, each one worker's job.
     pub steps: Vec<crate::plan::StepInput>,
+    /// The project to work in, by name (see list_projects). Leave it out for work in
+    /// the home folder, which belongs to no project.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct WorkerIdParams {
     pub worker_id: String,
+    /// The project to work in, by name (see list_projects). Leave it out for work in
+    /// the home folder, which belongs to no project.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -58,6 +70,10 @@ pub struct ReviseParams {
     /// What to fix, specifically: the failing check and its output, or what the result
     /// is missing. The worker sees this and its own earlier work, not this conversation.
     pub feedback: String,
+    /// The project to work in, by name (see list_projects). Leave it out for work in
+    /// the home folder, which belongs to no project.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -65,6 +81,32 @@ pub struct CheckParams {
     /// Restrict to these workers. Omit for all of them.
     #[serde(default)]
     pub worker_ids: Vec<String>,
+    /// The project to work in, by name (see list_projects). Leave it out for work in
+    /// the home folder, which belongs to no project.
+    #[serde(default)]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct AddProjectParams {
+    /// A folder that already exists, such as "~/code/shop", inside the person's home
+    /// folder. Give this or `new_name`.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The name of a new repository to make, in a few words ("weather app" becomes the
+    /// folder `weather-app`). Give this or `path`.
+    #[serde(default)]
+    pub new_name: Option<String>,
+    /// With `new_name`: the folder to make it in, such as "~/code". ~/Projects if left out.
+    #[serde(default)]
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
+pub struct ProjectParams {
+    /// The project whose fleet to list, by name. Leave it out for the home folder's.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -252,6 +294,103 @@ impl HarnessTools {
         Self { harness }
     }
 
+    /// The engine a call is about: the named project's, or this one's when none is named.
+    /// A name that matches no project is an error the head agent can read and correct.
+    async fn target(&self, project: Option<&str>) -> Result<Arc<Harness>, String> {
+        let Some(wanted) = project.map(str::trim).filter(|p| !p.is_empty()) else {
+            return Ok(Arc::clone(&self.harness));
+        };
+        if wanted.eq_ignore_ascii_case("home") {
+            return Ok(Arc::clone(&self.harness));
+        }
+        let Some(directory) = self.harness.directory().await else {
+            return Err(format!(
+                "there is no project `{wanted}` here; leave `project` out"
+            ));
+        };
+        match directory.find(wanted).await {
+            Some(entry) => Ok(entry.harness),
+            None => {
+                let names = directory.names().await;
+                Err(if names.is_empty() {
+                    format!(
+                        "no project called `{wanted}`: the person hasn't added any projects \
+                         yet. Ask them to add it with the + in the sidebar."
+                    )
+                } else {
+                    format!(
+                        "no project called `{wanted}`. The projects are: {}. If it is \
+                         another folder, ask the person to add it with the + in the sidebar.",
+                        names.join(", ")
+                    )
+                })
+            }
+        }
+    }
+
+    async fn open_project(
+        &self,
+        request: crate::directory::OpenRequest,
+    ) -> Json<serde_json::Value> {
+        let Some(directory) = self.harness.directory().await else {
+            return Json(serde_json::json!({
+                "error": "projects can only be added from Meridian's home chat"
+            }));
+        };
+        match directory.open(request).await {
+            Ok(root) => Json(serde_json::json!({
+                "project": crate::directory::project_name(std::path::Path::new(&root)),
+                "path": root,
+                "note": "Added. Pass this name as `project` to work in it."
+            })),
+            Err(error) => Json(serde_json::json!({ "error": error })),
+        }
+    }
+
+    #[tool(
+        name = "list_projects",
+        description = "List the person's projects: each one's name, folder, how many \
+                       workers are running in it and how many changes wait for review. \
+                       Pass a project's name as `project` to the delegation tools to work \
+                       in it."
+    )]
+    async fn list_projects(&self) -> Json<serde_json::Value> {
+        match self.harness.directory().await {
+            Some(directory) => Json(serde_json::json!({ "projects": directory.summaries().await })),
+            None => Json(serde_json::json!({ "projects": [] })),
+        }
+    }
+
+    #[tool(
+        name = "add_project",
+        description = "Add a project to the person's projects, so you can delegate to it at \
+                       once with `project`. Either a folder that exists (`path`: a repository \
+                       they cloned, say), set up with whatever it lacks (git, a first commit, \
+                       the default fleet), or a brand-new repository (`new_name`, and \
+                       optionally `parent`) with git, a first commit and the default fleet. \
+                       Make a new one only when the person asks for it. Returns its name and \
+                       folder."
+    )]
+    async fn add_project(
+        &self,
+        Parameters(params): Parameters<AddProjectParams>,
+    ) -> Json<serde_json::Value> {
+        use crate::directory::OpenRequest;
+        let request = match (params.path, params.new_name) {
+            (Some(path), None) => OpenRequest::Existing { path },
+            (None, Some(name)) => OpenRequest::New {
+                name,
+                parent: params.parent,
+            },
+            _ => {
+                return Json(serde_json::json!({
+                    "error": "give either `path` (a folder that exists) or `new_name` (a new repository)"
+                }))
+            }
+        };
+        self.open_project(request).await
+    }
+
     #[tool(
         name = "list_roles",
         description = "List the worker roles available for delegation, with the model \
@@ -260,24 +399,30 @@ impl HarnessTools {
                        will fail if you delegate to them. Call this before delegating if \
                        you are unsure which role fits."
     )]
-    async fn list_roles(&self) -> Json<Vec<RoleSummary>> {
-        Json(
-            self.harness
-                .list_roles_probed()
-                .await
-                .into_iter()
-                .map(|r| RoleSummary {
-                    name: r.name,
-                    provider: r.provider,
-                    model: r.model,
-                    isolation: r.isolation,
-                    can_edit_files: r.can_edit_files,
-                    brief: r.brief,
-                    available: r.available.unwrap_or(true),
-                    unavailable_reason: r.unavailable_reason,
-                })
-                .collect(),
-        )
+    async fn list_roles(
+        &self,
+        Parameters(params): Parameters<ProjectParams>,
+    ) -> Json<serde_json::Value> {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        let roles: Vec<RoleSummary> = harness
+            .list_roles_probed()
+            .await
+            .into_iter()
+            .map(|r| RoleSummary {
+                name: r.name,
+                provider: r.provider,
+                model: r.model,
+                isolation: r.isolation,
+                can_edit_files: r.can_edit_files,
+                brief: r.brief,
+                available: r.available.unwrap_or(true),
+                unavailable_reason: r.unavailable_reason,
+            })
+            .collect();
+        Json(serde_json::to_value(roles).unwrap_or_default())
     }
 
     #[tool(
@@ -291,12 +436,15 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<DelegateParams>,
     ) -> Json<WorkerSummary> {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(failed_summary(params.role, anyhow::anyhow!(error))),
+        };
         // Under the `Ask` autonomy level the person approves each delegation. Waiting for
         // them inside this call would time out, so it returns at once instead.
-        if self.harness.autonomy().await.delegation_needs_approval() {
+        if harness.autonomy().await.delegation_needs_approval() {
             return Json(
-                match self
-                    .harness
+                match harness
                     .queue_for_approval(&params.role, &params.task, params.context_files)
                     .await
                 {
@@ -305,8 +453,7 @@ impl HarnessTools {
                 },
             );
         }
-        match self
-            .harness
+        match harness
             .delegate(&params.role, &params.task, params.context_files)
             .await
         {
@@ -330,10 +477,13 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<DelegateParams>,
     ) -> Json<serde_json::Value> {
-        if self.harness.autonomy().await.delegation_needs_approval() {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        if harness.autonomy().await.delegation_needs_approval() {
             return Json(
-                match self
-                    .harness
+                match harness
                     .queue_for_approval(&params.role, &params.task, params.context_files)
                     .await
                 {
@@ -345,8 +495,7 @@ impl HarnessTools {
                 },
             );
         }
-        match self
-            .harness
+        match harness
             .delegate_async(&params.role, &params.task, params.context_files)
             .await
         {
@@ -368,10 +517,14 @@ impl HarnessTools {
     async fn check_workers(
         &self,
         Parameters(params): Parameters<CheckParams>,
-    ) -> Json<Vec<WorkerSummary>> {
-        let all = self.harness.workers().await;
+    ) -> Json<serde_json::Value> {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        let all = harness.workers().await;
         let filtered = if params.worker_ids.is_empty() {
-            recent_workers(all, &self.harness.worker_numbers().await)
+            recent_workers(all, &harness.worker_numbers().await)
         } else {
             all.into_iter()
                 .filter(|w| params.worker_ids.contains(&w.id))
@@ -381,10 +534,10 @@ impl HarnessTools {
         for record in filtered {
             let mut summary = WorkerSummary::from(record);
             summary.summary = clip(&summary.summary, STATUS_SUMMARY_CHARS);
-            summary.verification = self.harness.verification_line(&summary.worker_id).await;
+            summary.verification = harness.verification_line(&summary.worker_id).await;
             summaries.push(summary);
         }
-        Json(summaries)
+        Json(serde_json::to_value(summaries).unwrap_or_default())
     }
 
     #[tool(
@@ -396,11 +549,15 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<WorkerIdParams>,
     ) -> Json<serde_json::Value> {
-        match self.harness.worker(&params.worker_id).await {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        match harness.worker(&params.worker_id).await {
             Some(record) => {
                 let mut summary = WorkerSummary::from(record);
                 summary.summary = clip(&summary.summary, RESULT_CHARS);
-                summary.verification = self.harness.verification_line(&summary.worker_id).await;
+                summary.verification = harness.verification_line(&summary.worker_id).await;
                 Json(serde_json::to_value(summary).unwrap_or_default())
             }
             None => Json(serde_json::json!({
@@ -425,8 +582,11 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<PlanParams>,
     ) -> Json<serde_json::Value> {
-        match self
-            .harness
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        match harness
             .propose_or_run_plan(&params.title, &params.summary, params.steps)
             .await
         {
@@ -555,14 +715,17 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<ReviseParams>,
     ) -> Json<serde_json::Value> {
-        if self.harness.autonomy().await.delegation_needs_approval() {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        if harness.autonomy().await.delegation_needs_approval() {
             return Json(serde_json::json!({
                 "error": "the person has the dial on Ask, so changes go back only from them: \
                           tell them what should change, and they can send it back from its review"
             }));
         }
-        match self
-            .harness
+        match harness
             .revise_from_head(&params.worker_id, &params.feedback)
             .await
         {
@@ -587,7 +750,11 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<WorkerIdParams>,
     ) -> Json<serde_json::Value> {
-        match self.harness.request_merge(&params.worker_id).await {
+        let harness = match self.target(params.project.as_deref()).await {
+            Ok(harness) => harness,
+            Err(error) => return Json(serde_json::json!({ "error": error })),
+        };
+        match harness.request_merge(&params.worker_id).await {
             Ok(diff) => Json(
                 serde_json::to_value(MergeRequestResult {
                     worker_id: params.worker_id,
@@ -658,6 +825,8 @@ impl McpServer {
     /// Tool names to pass to `--allowedTools` so delegation needs no approval prompt.
     pub fn allowed_tool_names() -> Vec<String> {
         [
+            "list_projects",
+            "add_project",
             "list_roles",
             "delegate",
             "delegate_async",

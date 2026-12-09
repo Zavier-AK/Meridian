@@ -17,7 +17,8 @@ instead of API billing, and local models cost nothing.
 
 - **Opens straight into a chat.** No folder to pick first: Meridian starts in its own
   home folder, ready to type into, with both side panels folded away until you want
-  them. Ask anything there, or open a project from the sidebar.
+  them. One head agent works across all your projects: name one in the chat, or ask it to
+  start a new repository.
 - **Delegates in parallel.** Ask for a change; the head agent splits it up and hands the
   pieces to workers — builders, testers, reviewers — each in its own worktree on its own
   branch. Claude, Codex and local models (Ollama, LM Studio) can all be workers, and so can
