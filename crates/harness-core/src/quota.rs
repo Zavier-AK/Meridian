@@ -260,9 +260,57 @@ pub fn all_quotas(claude: Option<(i64, Vec<QuotaWindow>)>) -> Vec<ProviderQuota>
     vec![claude_quota(claude), codex_quota()]
 }
 
+/// Whether edit work should wait for the five-hour window to reset, and until when.
+///
+/// Only the five-hour window counts: the weekly one resets days away, and holding work
+/// that long is the person's call, not the scheduler's. A window whose reset time has
+/// passed is a new window, whatever the old figure said, so it never holds. Neither does
+/// one with no reset time, since there would be nothing to wait for.
+pub fn hold_until(windows: &[QuotaWindow], threshold_percent: u8, now: i64) -> Option<(f64, i64)> {
+    if threshold_percent == 0 {
+        return None;
+    }
+    let window = windows.iter().find(|w| w.label == "5h")?;
+    let resets_at = window.resets_at.filter(|at| *at > now)?;
+    (window.used_percent >= f64::from(threshold_percent))
+        .then_some((window.used_percent, resets_at))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn five_hour(used: f64, resets_at: Option<i64>) -> Vec<QuotaWindow> {
+        vec![
+            QuotaWindow {
+                label: "5h".into(),
+                used_percent: used,
+                resets_at,
+            },
+            QuotaWindow {
+                label: "weekly".into(),
+                used_percent: 99.0,
+                resets_at: Some(10_000_000),
+            },
+        ]
+    }
+
+    #[test]
+    fn holds_only_a_nearly_spent_five_hour_window_that_has_not_reset() {
+        let now = 1_000;
+        assert_eq!(
+            hold_until(&five_hour(93.0, Some(4_000)), 90, now),
+            Some((93.0, 4_000))
+        );
+        // Under the line: runs, even though the weekly window is at 99%.
+        assert_eq!(hold_until(&five_hour(60.0, Some(4_000)), 90, now), None);
+        // The reset has passed: a fresh window, whatever the stale figure says.
+        assert_eq!(hold_until(&five_hour(99.0, Some(900)), 90, now), None);
+        // No reset time: nothing to wait for.
+        assert_eq!(hold_until(&five_hour(99.0, None), 90, now), None);
+        // 0 turns holding off.
+        assert_eq!(hold_until(&five_hour(100.0, Some(4_000)), 0, now), None);
+    }
 
     fn write(dir: &Path, name: &str, body: &str) {
         std::fs::create_dir_all(dir).unwrap();

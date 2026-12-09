@@ -89,7 +89,7 @@ const rowKey = (row: Row) => `${row.file}|${row.removed ? "old" : "new"}|${row.l
  */
 export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUndo }: Props) {
   const diff = worker.diff;
-  const working = ["queued", "blocked", "preparing", "running"].includes(worker.status);
+  const working = ["queued", "blocked", "preparing", "held", "running"].includes(worker.status);
   const hasChanges = Boolean(worker.branch && diff && diff.files_changed > 0);
   const awaitingReview = hasChanges && !working && !worker.landed;
 

@@ -93,7 +93,20 @@ by default.
 max_parallel_workers = 4   # more than this wait as queued
 worker_timeout_mins  = 90  # a worker running longer is stopped
 # budget_tokens_5h   = 3000000  # optional: refuse new workers past this in any 5 hours
+# hold_at_window_percent = 90   # edit work waits past this much of the 5-hour window; 0 never holds
 ```
+
+**Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
+90% used, a new worker that edits files on that provider doesn't start. It's **held**
+until the window resets, then starts by itself. Reviews and tests aren't held, since the
+merge gate waits on them, and neither is the head agent, so you can still talk to it.
+A held worker sits in the inbox with the reason and the time it will start, with
+**Start now** and **Stop**. The figure comes from the provider's own report (see
+[the limits panel](#what-the-limits-panel-can-and-cannot-tell-you)), so with no report
+yet nothing is held. Only the five-hour window counts: the weekly one resets days away,
+and waiting that long is your call. Change the line, or set 0 to turn it off, under
+**Settings › Build › Limits**. A delegation the head agent waits on directly (rather than
+in the background) is never held, because its tool call would time out first.
 
 The budget counts fresh tokens in this project (input, cache writes and output; cache reads
 cost a tenth and aren't counted). Once it's spent, new delegations and plan steps are
@@ -976,9 +989,14 @@ local model or a hosted decision model can replace Haiku without touching the ru
   and a restart won't bring it back there. The chat keeps it, though: it stays above a
   divider, to scroll back to, after a restart too. Workers, reviews waiting and notes
   carry on as before.
-- **Needs you**, in the title bar, appears when anything is waiting on you: the head agent
-  asking to do something, delegations to approve, changes to review, a plan to run, a night
-  shift's report. Each entry goes to the thing itself.
+- **The inbox** is the home pane and lists everything waiting on you, answered in place:
+  the head agent asking to do something, delegations to approve, changes to review, a plan
+  to run, work held for the usage window, a night shift's report. It's sorted for triage.
+  Whatever blocks an agent comes first, then changes that need judgment (high risk,
+  unverified or a failed check), then medium risk, then low-risk verified changes, and
+  changes still being checked come last. When two or more changes are low risk, verified
+  and passed every check, **Merge all** lands them one after another, so each merges onto
+  the one before.
 
 ## Home
 

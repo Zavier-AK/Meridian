@@ -2742,3 +2742,60 @@ async fn a_review_night_needs_a_tasks_list_and_a_reviewer() {
         "not the worker's own role"
     );
 }
+
+/// Edit work on Claude waits while the five-hour window is nearly spent, says why and
+/// until when, and can still be stopped while it waits.
+#[tokio::test]
+async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
+    let mut f = fixture().await;
+    let reset = time::OffsetDateTime::now_utc().unix_timestamp() + 3_600;
+    f.harness
+        .note_event(&HarnessEvent::QuotaReport {
+            run_id: "orchestrator-s1".into(),
+            provider: "claude".into(),
+            status: "allowed".into(),
+            windows: vec![harness_core::quota::QuotaWindow {
+                label: "5h".into(),
+                used_percent: 94.0,
+                resets_at: Some(reset),
+            }],
+        })
+        .await;
+
+    let id = f
+        .harness
+        .delegate_async("builder", "WRITE:a.txt:a", vec![])
+        .await
+        .unwrap();
+    let mut held = None;
+    for _ in 0..100 {
+        if let Some(record) = f.harness.worker(&id).await {
+            if record.status == WorkerStatus::Held {
+                held = Some(record);
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        held.is_some(),
+        "a Claude builder should wait for the window"
+    );
+    let said = drain(&mut f.events).into_iter().find_map(|e| match e {
+        HarnessEvent::WorkerHeld {
+            worker_id,
+            until,
+            reason,
+            ..
+        } if worker_id == id => Some((until, reason)),
+        _ => None,
+    });
+    let (until, reason) = said.expect("the hold is announced");
+    assert_eq!(until, reset);
+    assert!(reason.contains("94%"), "{reason}");
+
+    assert!(!f.harness.release_hold("w-nobody").await);
+    assert!(f.harness.cancel_worker(&id).await);
+    let record = finished(&f, &id).await;
+    assert_eq!(record.status, WorkerStatus::Cancelled);
+}

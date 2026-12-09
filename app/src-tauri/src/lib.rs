@@ -227,6 +227,7 @@ pub fn run() {
             commands::sessions::list_projects,
             commands::chat::stop_turn,
             commands::workers::stop_worker,
+            commands::workers::start_held_worker,
             commands::chat::chat_history,
             commands::account::quotas,
             commands::sessions::focus_project,

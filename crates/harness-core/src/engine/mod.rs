@@ -72,6 +72,8 @@ pub struct Harness {
     /// One stop switch per live worker, so a person can end a run that has gone wrong
     /// without closing the whole project.
     cancels: RwLock<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    /// One release per worker held for the usage window, so the person can start it now.
+    holds: RwLock<HashMap<String, Arc<tokio::sync::Notify>>>,
     /// The latest subscription quota Claude reported, with when it arrived.
     claude_quota: RwLock<Option<(i64, Vec<crate::quota::QuotaWindow>)>>,
     /// Skills and MCP servers from the Tools & Skills tab. Read per delegation, so a
@@ -173,6 +175,7 @@ impl Harness {
             rate_limited: RwLock::new(Vec::new()),
             orchestrator_run: RwLock::new(None),
             cancels: RwLock::new(HashMap::new()),
+            holds: RwLock::new(HashMap::new()),
             claude_quota: RwLock::new(None),
             extras: RwLock::new(Default::default()),
             notes: RwLock::new(None),

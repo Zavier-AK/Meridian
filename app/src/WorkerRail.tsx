@@ -17,7 +17,7 @@ type Props = {
 };
 
 /** Statuses a stop can still act on. */
-const STOPPABLE = new Set(["queued", "blocked", "preparing", "running"]);
+const STOPPABLE = new Set(["queued", "blocked", "preparing", "held", "running"]);
 
 /** One line for the card: the tool and what it touched, or the last thing it said. */
 export function describeActivity(item: WorkerActivity): string {
@@ -31,6 +31,7 @@ const STATUS_LABEL: Record<Worker["status"], string> = {
   blocked: "waiting for the shared lock",
   preparing: "preparing worktree",
   awaiting_approval: "waiting for you",
+  held: "held until the usage window resets",
   running: "running",
   done: "done",
   failed: "failed",

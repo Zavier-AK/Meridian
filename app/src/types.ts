@@ -18,6 +18,7 @@ export type WorkerStatus =
   | "blocked"
   | "preparing"
   | "awaiting_approval"
+  | "held"
   | "running"
   | "done"
   | "failed"
@@ -33,6 +34,7 @@ export type HarnessEvent =
   | { type: "subagent_started"; run_id: string; task_id: string; tool_use_id: string; subagent_type: string; description: string }
   | { type: "worker_spawned"; worker_id: string; role: string; provider: string; model: string | null; isolation: string; cwd: string; number?: number; task?: string }
   | { type: "worker_status_changed"; worker_id: string; status: WorkerStatus }
+  | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
   | { type: "worker_revising"; worker_id: string; revision: number; feedback: string }
@@ -182,6 +184,8 @@ export type Worker = {
   verification: Verification | null;
   /** What it was asked to do — shown while it waits for approval. */
   task?: string;
+  /** While held for the usage window: why, and when (unix seconds) it starts on its own. */
+  held?: { reason: string; until: number } | null;
   /** Set once its merge landed, so it can be undone. */
   landed?: { commit: string; automatic: boolean } | null;
   /** How many times it was sent back for another pass. */

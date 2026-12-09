@@ -180,6 +180,9 @@ impl Harness {
     }
 
     /// Run one worker to completion.
+    ///
+    /// Never held for the usage window: the caller is waiting on the answer, and a tool
+    /// call that waits hours would time out anyway.
     pub async fn delegate(
         self: &Arc<Self>,
         requested_role: &str,
@@ -187,7 +190,7 @@ impl Harness {
         context_files: Vec<String>,
     ) -> Result<WorkerRecord> {
         let worker_id = format!("w-{}", Uuid::new_v4().simple());
-        self.run_delegation(worker_id, requested_role, task, context_files)
+        self.run_worker(worker_id, requested_role, task, context_files, None, false)
             .await
     }
 
@@ -214,6 +217,19 @@ impl Harness {
         context_files: Vec<String>,
         base: Option<&str>,
     ) -> Result<WorkerRecord> {
+        self.run_worker(worker_id, requested_role, task, context_files, base, true)
+            .await
+    }
+
+    async fn run_worker(
+        self: &Arc<Self>,
+        worker_id: String,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+        base: Option<&str>,
+        may_hold: bool,
+    ) -> Result<WorkerRecord> {
         let role_name = self.resolve_role(requested_role).await?;
         self.check_budget().await?;
         // Cloned out of the lock: the worker runs for minutes and must not hold it.
@@ -234,6 +250,11 @@ impl Harness {
             is_error: false,
         })
         .await;
+
+        if may_hold {
+            self.hold_for_window(&worker_id, &role_name, &role, task, &mut stopped)
+                .await;
+        }
 
         // At most so many run at once; the rest stay queued until one finishes. Stopping a
         // queued worker stops the wait too.
@@ -437,6 +458,107 @@ impl Harness {
         .await;
 
         Ok(record)
+    }
+
+    /// Hold edit work while its provider's five-hour window is nearly spent, so the
+    /// subscription isn't run dry mid-task and the head agent keeps room to talk.
+    ///
+    /// Only workers that change files are held: reviews and tests are light, and the
+    /// merge gate waits on them. Returns when the window resets, when the person starts
+    /// the worker by hand, or when it is stopped (the caller notices that itself).
+    async fn hold_for_window(
+        &self,
+        worker_id: &str,
+        role_name: &str,
+        role: &crate::roles::Role,
+        task: &str,
+        stopped: &mut tokio::sync::watch::Receiver<bool>,
+    ) {
+        use crate::roles::Isolation;
+        if !matches!(role.isolation, Isolation::Worktree | Isolation::Shared) {
+            return;
+        }
+        let threshold = self.registry.read().await.limits.hold_at_window_percent;
+        if threshold == 0 {
+            return;
+        }
+        let release = Arc::new(tokio::sync::Notify::new());
+        self.holds
+            .write()
+            .await
+            .insert(worker_id.to_string(), Arc::clone(&release));
+
+        let provider = role.provider.as_str();
+        loop {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            let Some((used, until)) = self
+                .provider_windows(provider)
+                .await
+                .and_then(|windows| crate::quota::hold_until(&windows, threshold, now))
+            else {
+                break;
+            };
+            let name = match provider {
+                "claude" => "Claude",
+                "codex" => "Codex",
+                other => other,
+            };
+            let reason = format!(
+                "{name}'s five-hour window is {used:.0}% used, so this waits for it to reset \
+                 (the line is {threshold}%, under Settings › Build › Limits)"
+            );
+            self.set_status(worker_id, WorkerStatus::Held).await;
+            self.record(HarnessEvent::WorkerHeld {
+                worker_id: worker_id.to_string(),
+                role: role_name.to_string(),
+                task: task.to_string(),
+                reason,
+                until,
+            })
+            .await;
+            // A little past the reset, so the next figure belongs to the new window.
+            let wait = std::time::Duration::from_secs((until - now).max(0) as u64 + 30);
+            tokio::select! {
+                _ = tokio::time::sleep(wait) => {}
+                _ = release.notified() => break,
+                _ = stopped.wait_for(|stop| *stop) => break,
+            }
+        }
+
+        if self.holds.write().await.remove(worker_id).is_some()
+            && self
+                .worker(worker_id)
+                .await
+                .is_some_and(|w| w.status == WorkerStatus::Held)
+        {
+            self.set_status(worker_id, WorkerStatus::Queued).await;
+        }
+    }
+
+    /// The latest usage windows a provider has reported, when it reports any.
+    async fn provider_windows(&self, provider: &str) -> Option<Vec<crate::quota::QuotaWindow>> {
+        match provider {
+            "claude" => self
+                .claude_quota_snapshot()
+                .await
+                .map(|(_, windows)| windows),
+            "codex" => tokio::task::spawn_blocking(crate::quota::codex_quota)
+                .await
+                .ok()
+                .map(|quota| quota.windows),
+            _ => None,
+        }
+    }
+
+    /// Start a held worker now instead of at the window's reset. False when it isn't held.
+    pub async fn release_hold(&self, worker_id: &str) -> bool {
+        match self.holds.read().await.get(worker_id) {
+            Some(release) => {
+                release.notify_one();
+                true
+            }
+            None => false,
+        }
     }
 
     /// Fresh tokens this project has spent in the last five hours: input, cache writes and

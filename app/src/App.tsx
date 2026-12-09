@@ -927,6 +927,14 @@ export default function App() {
     }
   }
 
+  async function startHeld(workerId: string) {
+    try {
+      await invoke("start_held_worker", { workerId });
+    } catch (err) {
+      setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+    }
+  }
+
   async function resolveMerge(workerId: string, approve: boolean) {
     try {
       await invoke(approve ? "approve_merge" : "reject_merge", { workerId });
@@ -1124,6 +1132,23 @@ export default function App() {
           ],
         }];
       }
+      if (worker.status === "held" && worker.held) {
+        const at = new Date(worker.held.until * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+        return [{
+          key: `held-${worker.id}`,
+          kind: "held" as const,
+          category: "build" as const,
+          title: `${worker.role}: ${firstLine(worker.task ?? "a delegation")}`,
+          sub: `Starts by itself at ${at}, when the usage window resets`,
+          meta,
+          evidence: [{ label: "Window", value: worker.held.reason, tone: "warn" as const }],
+          body: worker.task,
+          actions: [
+            { label: "Start now", primary: true, run: () => void startHeld(worker.id) },
+            { label: "Stop", run: () => void invoke("stop_worker", { workerId: worker.id }) },
+          ],
+        }];
+      }
       const settled = worker.status === "done" || worker.status === "failed" || worker.status === "cancelled";
       if (worker.branch && !worker.landed && settled) {
         return [reviewItem(worker, meta)];
@@ -1153,6 +1178,7 @@ export default function App() {
         }]
       : []),
   ];
+  const inboxNeeds = inbox.filter((item) => item.kind !== "held").length;
   const running: InboxRunning[] = Object.values(workers)
     .filter((w) => w.status === "running" || w.status === "preparing")
     .map((w) => ({ id: w.id, role: w.role, doing: w.currentTool ?? "" }));
@@ -1177,11 +1203,23 @@ export default function App() {
         tone: tone(check.status),
       })),
     ];
+    // Needs judgment first, then what only needs a yes; still being checked goes last.
+    const failedCheck = (report?.checks ?? []).some((c) => c.status === "failed" || c.status === "error");
+    const rank = !report
+      ? 3
+      : !report.verified || report.risk === "high" || failedCheck || worker.status === "failed"
+        ? 0
+        : report.risk === "medium"
+          ? 1
+          : 2;
+    const safe = rank === 2 && worker.status === "done" && report?.checks.every((c) => c.status === "passed" || c.status === "skipped");
     const size = diff ? `+${diff.insertions} −${diff.deletions} in ${diff.files_changed} file${diff.files_changed === 1 ? "" : "s"}` : "no diff yet";
     return {
       key: `review-${worker.id}`,
       kind: "review",
       category: "build",
+      rank,
+      safeMerge: safe ? () => resolveMerge(worker.id, true) : undefined,
       title: `${worker.role}: ${firstLine(worker.task ?? worker.summary ?? "a change")}`,
       sub: [report ? `${report.verified ? report.risk : "unverified"} risk` : checking ? "checking" : null, size, worker.status === "failed" ? "failed" : null]
         .filter(Boolean)
@@ -1304,7 +1342,7 @@ export default function App() {
             onClick={() => setActivePane("inbox")}
           >
             Inbox
-            {inbox.length > 0 && <span className="tab-count">{inbox.length}</span>}
+            {inboxNeeds > 0 && <span className="tab-count">{inboxNeeds}</span>}
           </button>
           <button
             role="tab"
@@ -1976,7 +2014,39 @@ function reduceWorkers(
     case "worker_status_changed": {
       const existing = prev[event.worker_id];
       if (!existing) return prev;
-      return { ...prev, [event.worker_id]: { ...existing, status: event.status } };
+      return {
+        ...prev,
+        [event.worker_id]: { ...existing, status: event.status, held: event.status === "held" ? existing.held : null },
+      };
+    }
+
+    case "worker_held": {
+      // Held before it spawned, so the worker may not be on the board yet.
+      const existing = prev[event.worker_id];
+      return {
+        ...prev,
+        [event.worker_id]: {
+          ...(existing ?? {
+            id: event.worker_id,
+            provider: "",
+            isolation: "",
+            cwd: "",
+            summary: "",
+            usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+            diff: null,
+            branch: null,
+            is_error: false,
+            startedAt: Date.now(),
+            currentTool: null,
+            activity: [],
+            verification: null,
+          }),
+          role: event.role,
+          task: event.task,
+          status: "held",
+          held: { reason: event.reason, until: event.until },
+        },
+      };
     }
 
     case "prompt_size": {

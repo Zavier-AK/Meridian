@@ -300,3 +300,16 @@ pub(crate) async fn stop_worker(
     let session = projects.get(&key).ok_or("no session for that project")?;
     Ok(session.harness.cancel_worker(&worker_id).await)
 }
+
+/// Start a worker held for the usage window now, instead of when the window resets.
+#[tauri::command]
+pub(crate) async fn start_held_worker(
+    state: State<'_, AppState>,
+    worker_id: String,
+    project: Option<String>,
+) -> Result<bool, String> {
+    let key = key_for(&state, project).await?;
+    let projects = state.projects.lock().await;
+    let session = projects.get(&key).ok_or("no session for that project")?;
+    Ok(session.harness.release_hold(&worker_id).await)
+}

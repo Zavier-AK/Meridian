@@ -45,6 +45,9 @@ pub enum WorkerStatus {
     Preparing,
     /// Proposed by the head agent, waiting for the person to approve it (autonomy `Ask`).
     AwaitingApproval,
+    /// Edit work held back because its provider's five-hour window is nearly spent. It
+    /// starts on its own when the window resets, or sooner if the person says so.
+    Held,
     Running,
     Done,
     Failed,
@@ -175,6 +178,16 @@ pub enum HarnessEvent {
     },
     DelegationApproved {
         worker_id: String,
+    },
+    /// A worker held back until its provider's usage window resets.
+    WorkerHeld {
+        worker_id: String,
+        role: String,
+        task: String,
+        /// Why, in a sentence the inbox can show as is.
+        reason: String,
+        /// Unix seconds when it will start on its own.
+        until: i64,
     },
     DelegationDeclined {
         worker_id: String,
@@ -407,6 +420,7 @@ impl HarnessEvent {
             | Self::MergeRequested { worker_id, .. }
             | Self::DelegationRequested { worker_id, .. }
             | Self::DelegationApproved { worker_id }
+            | Self::WorkerHeld { worker_id, .. }
             | Self::DelegationDeclined { worker_id, .. }
             | Self::MergeLanded { worker_id, .. }
             | Self::MergeNotLanded { worker_id, .. }
