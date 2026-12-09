@@ -350,6 +350,14 @@ pub struct Limits {
     /// `None` is no limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_tokens_5h: Option<u64>,
+    /// Edit work (worktree and shared workers) on Claude or Codex waits for the five-hour
+    /// window to reset once that window is this many percent used. 0 never holds.
+    #[serde(default = "default_hold_at_window_percent")]
+    pub hold_at_window_percent: u8,
+}
+
+pub fn default_hold_at_window_percent() -> u8 {
+    90
 }
 
 fn default_max_parallel_workers() -> usize {
@@ -366,6 +374,7 @@ impl Default for Limits {
             max_parallel_workers: default_max_parallel_workers(),
             worker_timeout_mins: default_worker_timeout_mins(),
             budget_tokens_5h: None,
+            hold_at_window_percent: default_hold_at_window_percent(),
         }
     }
 }
@@ -414,6 +423,9 @@ impl RoleRegistry {
         }
         if self.limits.worker_timeout_mins == 0 {
             bail!("limits.worker_timeout_mins must be greater than zero");
+        }
+        if self.limits.hold_at_window_percent > 100 {
+            bail!("limits.hold_at_window_percent is a percentage: 0 to 100, where 0 never holds");
         }
         if self.limits.budget_tokens_5h == Some(0) {
             bail!("limits.budget_tokens_5h must be greater than zero, or left out for no limit");

@@ -73,7 +73,7 @@ function arc(a: Box, b: Box): string {
 
 function workerEdgeState(worker: Worker): EdgeState {
   if (LIVE.has(worker.status)) return "live";
-  if (worker.status === "awaiting_approval") return "waiting";
+  if (worker.status === "awaiting_approval" || worker.status === "held") return "waiting";
   if (worker.status === "failed") return "failed";
   if (worker.status === "cancelled") return "muted";
   return "done";
@@ -84,6 +84,7 @@ const STATUS_WORD: Record<Worker["status"], string> = {
   blocked: "waiting for lock",
   preparing: "preparing",
   awaiting_approval: "needs your OK",
+  held: "held for the window",
   running: "working",
   done: "done",
   failed: "failed",
@@ -143,7 +144,7 @@ export default function FlowView({ workers, flows, headBusy, headModel, plan, on
   const shown = useMemo(() => {
     const sorted = [...workers].sort((a, b) => a.startedAt - b.startedAt);
     if (sorted.length <= MAX_WORKERS) return sorted;
-    const live = sorted.filter((w) => LIVE.has(w.status) || w.status === "awaiting_approval");
+    const live = sorted.filter((w) => LIVE.has(w.status) || w.status === "awaiting_approval" || w.status === "held");
     const rest = sorted.filter((w) => !live.includes(w)).slice(-(MAX_WORKERS - live.length));
     return [...rest, ...live].sort((a, b) => a.startedAt - b.startedAt);
   }, [workers]);

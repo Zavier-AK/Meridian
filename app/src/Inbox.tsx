@@ -15,8 +15,12 @@ export type InboxAction = {
 
 export type InboxItem = {
   key: string;
-  /** What is waiting, which sets the order: asks first, then approvals, reviews, plans, reports. */
-  kind: "ask" | "approve" | "review" | "plan" | "night";
+  /** What is waiting, which sets the order: asks first, then approvals, reviews, plans, held work, reports. */
+  kind: "ask" | "approve" | "review" | "plan" | "held" | "night";
+  /** Order within a kind, lowest first: a change that needs judgment before one that only needs a yes. */
+  rank?: number;
+  /** Set on a change that is safe to land without reading: low risk, verified, every check passed. */
+  safeMerge?: () => Promise<void>;
   /** Build is software work by workers; General is the head agent's own work. */
   category: "build" | "general";
   title: string;
@@ -33,12 +37,13 @@ export type InboxItem = {
 
 export type InboxRunning = { id: string; role: string; doing: string };
 
-const ORDER: Record<InboxItem["kind"], number> = { ask: 0, approve: 1, review: 2, plan: 3, night: 4 };
+const ORDER: Record<InboxItem["kind"], number> = { ask: 0, approve: 1, review: 2, plan: 3, held: 4, night: 5 };
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
   ask: "Asking",
   approve: "To approve",
   review: "To review",
   plan: "Plan",
+  held: "Held",
   night: "Night shift",
 };
 
@@ -67,8 +72,26 @@ export default function Inbox({
   const [draft, setDraft] = useState("");
   const [sent, setSent] = useState(false);
 
-  const sorted = [...items].sort((a, b) => ORDER[a.kind] - ORDER[b.kind]);
+  // Held work is listed, so it can be started early, but it doesn't need the person.
+  const needs = items.filter((item) => item.kind !== "held").length;
+  const held = items.length - needs;
+  const [merging, setMerging] = useState<{ done: number; of: number } | null>(null);
+
+  // Triage: what blocks an agent first, then what needs judgment, then what only needs a yes.
+  const sorted = [...items].sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || (a.rank ?? 0) - (b.rank ?? 0));
   const shown = sorted.filter((item) => filter === "all" || item.category === filter);
+  const safe = shown.filter((item) => item.safeMerge);
+
+  // One at a time: each merge moves the branch the next one lands on.
+  const mergeSafe = async () => {
+    const batch = safe.map((item) => item.safeMerge!);
+    setMerging({ done: 0, of: batch.length });
+    for (let i = 0; i < batch.length; i++) {
+      await batch[i]();
+      setMerging({ done: i + 1, of: batch.length });
+    }
+    setMerging(null);
+  };
   const count = (f: Filter) => items.filter((item) => f === "all" || item.category === f).length;
   // The first item starts open, so the most urgent thing is one glance away.
   const current = shown.find((item) => item.key === openKey) ?? (openKey === null ? shown[0] : undefined);
@@ -85,11 +108,12 @@ export default function Inbox({
     <div className="inbox">
       <div className="inbox-column">
         <header className="inbox-head">
-          <h1>{items.length === 0 ? "Nothing needs you" : `${items.length} ${items.length === 1 ? "thing needs" : "things need"} you`}</h1>
+          <h1>{needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "thing needs" : "things need"} you`}</h1>
           <p className="inbox-working">
             {running.length === 0
               ? "No agents are working right now."
               : `${running.length} working: ${running.map((r) => `${r.role}${r.doing ? ` (${r.doing})` : ""}`).join(", ")}.`}
+            {held > 0 && ` ${held} held until the usage window resets.`}
           </p>
         </header>
 
@@ -100,6 +124,19 @@ export default function Inbox({
                 {f === "all" ? "All" : f === "build" ? "Build" : "General"} <span className="mono">{count(f)}</span>
               </button>
             ))}
+          </div>
+        )}
+
+        {(safe.length >= 2 || merging) && (
+          <div className="inbox-batch">
+            <span>
+              {merging
+                ? `Merging ${Math.min(merging.done + 1, merging.of)} of ${merging.of}…`
+                : `${safe.length} low-risk changes passed every check.`}
+            </span>
+            <button className="primary" disabled={merging !== null} onClick={() => void mergeSafe()}>
+              Merge all {merging ? merging.of : safe.length}
+            </button>
           </div>
         )}
 

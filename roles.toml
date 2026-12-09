@@ -92,6 +92,9 @@ commands = []
 #   budget_tokens_5h     — optional: fresh tokens (input, cache writes and
 #                          output; not cache reads) this project may spend in
 #                          any five hours before new workers are refused.
+#   hold_at_window_percent — workers that edit files on Claude or Codex wait
+#                          for the five-hour window to reset once it is this
+#                          many percent used (default 90; 0 never holds).
 # ---------------------------------------------------------------------------
 
 [limits]

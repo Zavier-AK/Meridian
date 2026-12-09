@@ -50,7 +50,7 @@ async fn refuse_while_busy(harness: &Harness, repo: &str) -> Result<(), String> 
         .filter(|w| {
             matches!(
                 w.status,
-                Queued | Blocked | Preparing | AwaitingApproval | Running
+                Queued | Blocked | Preparing | AwaitingApproval | Held | Running
             )
         })
         .count();

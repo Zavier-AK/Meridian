@@ -10,6 +10,7 @@ type Checks = {
   max_parallel_workers: number;
   worker_timeout_mins: number;
   budget_tokens_5h: number | null;
+  hold_at_window_percent: number;
 };
 
 type View = { checks: Checks; roles: string[] };
@@ -161,6 +162,17 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
               const value = Number(event.target.value);
               update({ budget_tokens_5h: event.target.value === "" || !value ? null : Math.max(1, value) });
             }}
+          />
+        </label>
+        <label title="Workers that edit files on Claude or Codex wait for the five-hour window to reset once it is this full. Reviews and tests still run. 0 never holds.">
+          Hold edits past % of 5h window
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step={5}
+            value={draft.hold_at_window_percent ?? 90}
+            onChange={(event) => update({ hold_at_window_percent: Math.min(100, Math.max(0, Math.round(Number(event.target.value) || 0))) })}
           />
         </label>
       </div>

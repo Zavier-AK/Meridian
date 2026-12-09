@@ -143,6 +143,8 @@ pub struct ChecksPatch {
     pub worker_timeout_mins: u64,
     #[serde(default)]
     pub budget_tokens_5h: Option<u64>,
+    #[serde(default = "crate::roles::default_hold_at_window_percent")]
+    pub hold_at_window_percent: u8,
 }
 
 impl ChecksPatch {
@@ -156,6 +158,7 @@ impl ChecksPatch {
             max_parallel_workers: registry.limits.max_parallel_workers,
             worker_timeout_mins: registry.limits.worker_timeout_mins,
             budget_tokens_5h: registry.limits.budget_tokens_5h,
+            hold_at_window_percent: registry.limits.hold_at_window_percent,
         }
     }
 }
@@ -228,6 +231,19 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
             &budget.to_string(),
         )?,
         None => remove_field(&mut lines, start, end, "budget_tokens_5h"),
+    }
+    // Left out at the default, so a file nobody tuned stays as it was.
+    let end = table_end(&lines, start);
+    if patch.hold_at_window_percent == crate::roles::default_hold_at_window_percent() {
+        remove_field(&mut lines, start, end, "hold_at_window_percent");
+    } else {
+        set_raw_field(
+            &mut lines,
+            start,
+            end,
+            "hold_at_window_percent",
+            &patch.hold_at_window_percent.to_string(),
+        )?;
     }
 
     let mut patched = lines.join("\n");
@@ -593,6 +609,7 @@ provider_opts = { model_provider = "lmstudio" }
             max_parallel_workers: 2,
             worker_timeout_mins: 45,
             budget_tokens_5h: Some(2_000_000),
+            hold_at_window_percent: 0,
         };
         let patched = apply_checks_patch(source, &patch).unwrap();
         assert!(patched.contains("# my fleet"), "{patched}");
@@ -603,7 +620,18 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.limits.max_parallel_workers, 2);
         assert_eq!(registry.limits.worker_timeout_mins, 45);
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));
+        assert_eq!(registry.limits.hold_at_window_percent, 0);
         assert!(!patched.contains("old one"));
+        // Back to the default leaves the line out again.
+        let reset = apply_checks_patch(
+            &patched,
+            &ChecksPatch {
+                hold_at_window_percent: 90,
+                ..ChecksPatch::from_registry(&registry)
+            },
+        )
+        .unwrap();
+        assert!(!reset.contains("hold_at_window_percent"), "{reset}");
         assert_eq!(
             ChecksPatch::from_registry(&registry).commands,
             ["cargo test"]
