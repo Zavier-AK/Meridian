@@ -2888,3 +2888,43 @@ async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
         "never started twice"
     );
 }
+
+#[tokio::test]
+async fn the_one_head_agent_reaches_a_project_by_name_and_its_work_stays_there() {
+    let home = fixture().await;
+    let shop = fixture().await;
+    let directory = harness_core::directory::Directory::new();
+    home.harness.set_directory(directory.clone()).await;
+    let shop_root = shop.root.join("shop");
+    directory
+        .insert(shop_root.clone(), Arc::clone(&shop.harness))
+        .await;
+
+    let found = home
+        .harness
+        .directory()
+        .await
+        .expect("home holds the directory")
+        .find("Shop")
+        .await
+        .expect("found by name, any case");
+    assert!(Arc::ptr_eq(&found.harness, &shop.harness));
+    assert!(directory
+        .find(&shop_root.display().to_string())
+        .await
+        .is_some());
+    assert!(directory.find("elsewhere").await.is_none());
+
+    // Work handed to it runs in that project's engine, not home's.
+    let record = found
+        .harness
+        .delegate("local_builder", "WRITE:hello.txt:hi", vec![])
+        .await
+        .unwrap();
+    assert!(shop.harness.worker(&record.id).await.is_some());
+    assert!(home.harness.worker(&record.id).await.is_none());
+    assert_eq!(directory.summaries().await[0].name, "shop");
+
+    directory.remove(&shop_root).await;
+    assert!(directory.names().await.is_empty());
+}

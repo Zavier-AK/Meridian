@@ -1,9 +1,9 @@
 //! Engine events on their way to the window, and the notices the head agent gets about its workers.
 
 use crate::commands::chat::allow_if_trusted;
-use crate::commands::sessions::head_exited;
+use crate::commands::sessions::{head_exited, message_head, HeadMessage};
 use crate::plugins;
-use crate::{AppState, Head, Session};
+use crate::AppState;
 use harness_core::engine::Harness;
 use harness_core::event::HarnessEvent;
 use serde::Serialize;
@@ -139,18 +139,12 @@ async fn tell_head_about_failed_checks(
     tell_head(app, project, &notice).await;
 }
 
-/// Send the project's live head agent one line. A suspended head is not woken for it.
+/// Tell the head agent one line about a project's work. A head that is down is not
+/// woken for it.
 async fn tell_head(app: &AppHandle, project: &str, notice: &str) {
     let state = app.state::<AppState>();
-    let mut projects = state.projects.lock().await;
-    if let Some(Session {
-        head: Head::Live(orchestrator),
-        ..
-    }) = projects.get_mut(project)
-    {
-        if let Err(error) = orchestrator.notify(notice).await {
-            tracing::warn!("could not send the head agent a notice: {error:#}");
-        }
+    if let Err(error) = message_head(&state, project, notice, HeadMessage::Notify).await {
+        tracing::warn!("could not send the head agent a notice: {error:#}");
     }
 }
 

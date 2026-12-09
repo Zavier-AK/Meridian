@@ -1064,37 +1064,54 @@ its **home** folder, `~/Documents/Meridian Home` (change it in Settings › Home
 chat is ready to type into.
 
 The first launch sets the folder up: git with a first commit, a README, and the default
-`roles.toml`. The head agent knows it's in the home space. It answers questions directly,
-builds small things there, and points you to **Open a project** when you mean an existing
-project. Home sits first in the sidebar with the Meridian mark and stays open; closing your
-last project brings you back to it.
+`roles.toml`. Home is where the one head agent lives. Anything that belongs to no project
+(questions, drafts, a small script) is done there.
 
-**The projects you had open come back.** Quit with projects open and the next launch puts
-them back in the sidebar, and the one you were in comes to the front with its
-conversation, so you carry on where you left off. The others wait suspended, with no agent
-running, until you click one. A project you closed stays closed, and one whose folder has
-gone is skipped. The list is kept in the app's data folder (`open-projects.json`).
+**Your projects come back.** Quit with projects in the sidebar and the next launch puts
+them back. One whose folder has gone is skipped. The list is kept in the app's data folder
+(`open-projects.json`).
 
-If home can't start (no `claude` on `PATH`, say), the folder picker appears instead, with
-the reason and a button to try home again.
+If home can't start (no `claude` on `PATH`, say), Meridian says why, with a button to try
+again.
 
-## Working on several projects
+## One head agent, many projects
 
-The sidebar keeps more than one project open at once. Each gets its own engine, its own
-worktrees, its own `.harness/sessions.db`, and its own MCP server on its own port — the
-engine was already per-instance, so projects genuinely do not share state.
+There is one head agent and one chat, for everything. Projects are places it works, not
+separate chats you go into.
 
-What they do share is your subscription, so the design protects it:
+- **Ask in the chat, naming the project or not.** "Fix the checkout bug in shop" goes to
+  the `shop` project; a question with no project is answered from home. The head agent
+  passes `project` to its tools (`delegate`, `delegate_async`, `propose_plan`,
+  `list_roles`, `check_workers`, `collect`, `revise`, `request_merge`), and each project
+  keeps its own fleet (`roles.toml`), worktrees, branches, checks, watchers and
+  `.harness/sessions.db`. It calls `list_projects` to see them all.
+- **Work across repositories.** Something that spans repositories (an API and the app
+  that calls it) is one delegation per project, started together with `delegate_async`.
+  What each worker reports back starts with its project in brackets, so the head agent
+  knows where to send the next step.
+- **Make a repository from the chat.** "Start a new repo called weather app" makes
+  `~/Projects/weather-app` with git, a first commit and the default fleet, and adds it as
+  a project (`add_project` with `new_name`; give a folder to put it elsewhere in your home
+  folder).
+  "Add ~/code/shop" adds a folder you already have (`add_project`), setting up whatever it
+  lacks.
+- **Or add one by hand.** The **+** in the sidebar opens a folder picker. Git, the first
+  commit and `roles.toml` are set up on the way; you only hear about it if a step fails.
+  Which backends are installed, and which model each role uses, is in Settings › Build.
 
-- **Only the project in front keeps a head agent running.** Switching away shuts the
-  other one down, which is the expensive part — a live `claude -p` process holding the
-  context floor. Switching back resumes the same conversation rather than starting over,
-  so the floor is not paid twice.
-- **A project will not suspend while its workers are running**, since their results are
-  reported through that session. It suspends once they settle.
-- **The budget meter sums every open project.** Each project's usage lives in its own
-  database, but the five-hour window being measured belongs to the account, so reporting
-  one project's burn would understate it by however many others are open.
+The first tile in the sidebar is **Everything**: one inbox with what waits on you from every
+project, each item marked with its project, and Flow showing every project's traffic.
+Clicking a project narrows the inbox and Flow to it and opens its **Project** page: what is
+running there, its changes and branches, a way to ask the head agent something about it, and
+its settings. The × beside the title goes back to everything. **Remove** (or the × on its
+tile) takes a project out of Meridian; its folder, branches and history stay on disk.
+
+Before this, each project had a head agent of its own. What they said is kept: a project's
+page shows it under **Earlier conversation**, to read.
+
+Running one head agent instead of one per project also means the context floor is paid
+once. **The budget meter sums every project.** Each project's usage lives in its own
+database, but the five-hour window belongs to the account.
 
 Coming back to a project, or reopening Meridian, brings its workers back too, each with the
 latest lines of what it did (its transcript is saved, with tool inputs trimmed to what they
@@ -1108,7 +1125,7 @@ changed anything) and verification checkouts more than a day old. Worker worktre
 never touched, since one left by a crash may hold uncommitted work.
 
 The sidebar shows running workers and waiting diffs for *every* project, not just the
-active one. That is deliberate: the most common way people lose work with tools like this
+one in view. That is deliberate: the most common way people lose work with tools like this
 is forgetting something is still running somewhere they navigated away from.
 
 ## Attaching a local model

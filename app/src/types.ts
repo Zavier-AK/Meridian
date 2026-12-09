@@ -164,6 +164,8 @@ export type RoleModelPatch = {
 
 export type Worker = {
   id: string;
+  /** The project it works in. Set by the window, which keeps every project's workers. */
+  project?: string;
   /** Spoken number — "worker 3" — in the order the session started them. */
   number?: number;
   role: string;
@@ -814,6 +816,8 @@ export type Flow = {
   kind: "message" | "reply" | "task" | "result" | "review" | "checks" | "landed" | "undone" | "revision" | "pr" | "ask";
   text: string;
   workerId?: string;
+  /** The project it happened in, so Flow can narrow to one. */
+  project?: string;
 };
 
 /** 8,412 → "8.4k": prompt sizes, where the exact count is noise. */

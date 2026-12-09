@@ -1,6 +1,6 @@
 //! Getting a folder ready to be a project: git, the Home folder, `roles.toml` and the fleet's models.
 
-use crate::commands::sessions::{open_session, project_key, SessionInfo};
+use crate::commands::sessions::{open_session, project_key, remember_open_projects, SessionInfo};
 use crate::settings;
 use crate::{AppState, Head};
 use harness_core::isolation::Workspaces;
@@ -8,7 +8,7 @@ use harness_core::roles::RoleRegistry;
 use harness_core::{FleetInspection, RoleModelPatch};
 use serde::Serialize;
 use std::path::PathBuf;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 /// The default fleet, baked in so a project without a `roles.toml` can be given one
 /// without the user hunting for a template.
@@ -165,7 +165,70 @@ pub(crate) async fn open_home(
         .home_folder()
         .ok_or("could not work out where the home folder goes: HOME is not set")?;
     prepare_home(&root).await?;
+    let_head_open_projects(&app, &state).await;
     open_session(&app, &state, root.display().to_string(), None, None, true).await
+}
+
+/// Add a folder as a project, in one step: whatever it lacks (git, a first commit, a
+/// `roles.toml`) is set up on the way, and it comes to the front. Replaces the old start
+/// screen, where each of those was a button. The head agent finds it with `list_projects`;
+/// telling it outright would cost a turn for nothing.
+#[tauri::command]
+pub(crate) async fn add_project(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    project_root: String,
+) -> Result<SessionInfo, String> {
+    let info = add_project_at(&app, &state, PathBuf::from(project_root.trim())).await?;
+    *state.active.lock().await = Some(info.project_root.clone());
+    remember_open_projects(&state).await;
+    Ok(info)
+}
+
+/// Open `root` as a project, setting up what it lacks. Leaves the window where it is.
+pub(crate) async fn add_project_at(
+    app: &AppHandle,
+    state: &AppState,
+    root: PathBuf,
+) -> Result<SessionInfo, String> {
+    if !root.is_dir() {
+        return Err(format!("{} is not a folder", root.display()));
+    }
+    if harness_core::orchestrator::is_home(&root) {
+        return Err("that is Meridian's home folder, which is always there".into());
+    }
+    if !root.join("roles.toml").is_file() {
+        std::fs::write(root.join("roles.toml"), DEFAULT_ROLES)
+            .map_err(|e| format!("writing roles.toml in {}: {e}", root.display()))?;
+    }
+    set_up_git(&root).await?;
+    let key = project_key(&root.display().to_string());
+    open_session(app, state, key, None, None, false).await
+}
+
+/// Let the head agent add and create projects from the chat. A project it adds joins the
+/// sidebar; the window stays where the person left it.
+async fn let_head_open_projects(app: &AppHandle, state: &AppState) {
+    let app = app.clone();
+    let opener: harness_core::directory::Opener = std::sync::Arc::new(move |request| {
+        let app = app.clone();
+        Box::pin(async move {
+            let root = match request {
+                harness_core::directory::OpenRequest::Existing { path } => {
+                    crate::voice::control::prepare_project(&path).await?
+                }
+                harness_core::directory::OpenRequest::New { name, parent } => {
+                    crate::voice::control::new_project(&name, parent.as_deref()).await?
+                }
+            };
+            let state = app.state::<AppState>();
+            let info = add_project_at(&app, &state, PathBuf::from(&root)).await?;
+            remember_open_projects(&state).await;
+            let _ = app.emit("harness://changed", "projects");
+            Ok(info.project_root)
+        })
+    });
+    state.directory.set_opener(opener).await;
 }
 
 /// Write the default fleet into a project that has none.

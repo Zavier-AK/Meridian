@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import StartGate from "./StartGate";
+import { open as pickFolder } from "@tauri-apps/plugin-dialog";
+import ProjectPage from "./ProjectPage";
 import HeadChat from "./HeadChat";
 import WorkerRail, { RailToggle } from "./WorkerRail";
 import ChangesPanel from "./ChangesPanel";
@@ -63,9 +64,24 @@ import type {
 } from "./types";
 
 export default function App() {
+  /**
+   * The project in view: what the inbox, Flow, the worker rail and the project page show.
+   * Home shows everything. The chat is not part of it: there is one head agent, in home,
+   * and it stays the same whichever project is in view.
+   */
   const [session, setSession] = useState<SessionInfo | null>(null);
+  /** The home folder, where the one head agent lives. */
+  const [home, setHome] = useState<SessionInfo | null>(null);
+  const homeRoot = home?.project_root ?? null;
   const [chat, setChat] = useState<ChatItem[]>([]);
-  const [workers, setWorkers] = useState<Record<string, Worker>>({});
+  /**
+   * Every project's workers, in one table: worker ids are unique across projects, and
+   * `workerProject` says which project each belongs to, so a button on one reaches the
+   * right engine. `workers` below is the part in view.
+   */
+  const [allWorkers, setWorkers] = useState<Record<string, Worker>>({});
+  const workerProject = useRef<Record<string, string>>({});
+  const projectOf = (workerId: string) => workerProject.current[workerId] ?? null;
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [rateLimited, setRateLimited] = useState(false);
   const [selectedWorker, setSelectedWorker] = useState<string | null>(null);
@@ -74,7 +90,7 @@ export default function App() {
   const [queued, setQueued] = useState<{ text: string; shown: string; images: ChatImage[] }[]>([]);
   const busyRef = useRef(false);
   busyRef.current = busy;
-  const [activePane, setActivePane] = useState<"inbox" | "chat" | "plan" | "night" | "preview" | "flow" | "plugin">("inbox");
+  const [activePane, setActivePane] = useState<"inbox" | "chat" | "plan" | "night" | "preview" | "flow" | "plugin" | "project">("inbox");
   // What moved between you, the head agent and the workers, newest first.
   const [flows, setFlows] = useState<Flow[]>([]);
   const workersRef = useRef<Record<string, Worker>>({});
@@ -82,7 +98,8 @@ export default function App() {
   const subagentRoles = useRef<Record<string, string>>({});
   /** The project's night shift: running, or the last one's report. */
   const [night, setNight] = useState<NightReport | null>(null);
-  const [findings, setFindings] = useState<WatchFinding[]>([]);
+  /** What each project's watchers found, by project. */
+  const [findingsBy, setFindingsBy] = useState<Record<string, WatchFinding[]>>({});
   const [nightGoal, setNightGoal] = useState<{ goal: string | null; at: number } | null>(null);
   const [voicePhase, setVoicePhase] = useState<VoicePhase>("idle");
   const [voiceOn, setVoiceOn] = useState(false);
@@ -94,11 +111,24 @@ export default function App() {
   const [previewRequest, setPreviewRequest] = useState<{ url: string | null; at: number } | null>(null);
   /** The latest handlers, for voice events that arrive between renders. */
   const voiceHandlers = useRef<VoiceHandlers | null>(null);
-  /** The plan on the board: the one under review or running, else the last one. */
-  const [plan, setPlan] = useState<Plan | null>(null);
+  /** Each project's plan on the board: the one under review or running, else the last one. */
+  const [planBy, setPlanBy] = useState<Record<string, Plan | null>>({});
   const [projects, setProjects] = useState<ProjectView[]>([]);
+
+  // What is in view. Home is everything: every project's workers, findings and plans.
+  // A project narrows them to its own.
+  const scope = session?.project_root ?? null;
+  const everything = !session || session.home;
+  const inScope = (root: string | null | undefined) => everything || root === scope;
+  const workers: Record<string, Worker> = Object.fromEntries(
+    Object.entries(allWorkers)
+      .filter(([id]) => everything || workerProject.current[id] === scope)
+      .map(([id, worker]) => [id, { ...worker, project: workerProject.current[id] }]),
+  );
+  const plan: Plan | null = (scope && planBy[scope]) || null;
+  const nameOf = (root: string | null | undefined) =>
+    !root ? "" : root === homeRoot ? "Home" : (root.split("/").filter(Boolean).pop() ?? root);
   const [switching, setSwitching] = useState(false);
-  const [adding, setAdding] = useState(false);
   const [limitsOpen, setLimitsOpen] = useState(false);
   /** The side chat: quick questions that don't go to the head agent. */
   const [sideOpen, setSideOpen] = useState(false);
@@ -210,24 +240,36 @@ export default function App() {
     return () => void off.then((stop) => stop());
   }, []);
 
-  // The project's plans, re-read when a different project comes to the front.
+  // Every project's plans, what its watchers found, and its workers, read as projects
+  // open: the inbox gathers what waits on the person from all of them, not only the one
+  // in view. Live events keep them current after that.
+  const projectRoots = projects.map((p) => p.project_root).join("\n");
+  const loadedRoots = useRef<Set<string>>(new Set());
   useEffect(() => {
-    if (!session?.project_root) return;
-    invoke<Plan[]>("list_plans")
-      .then((plans) => {
-        const live = plans.find((p) => p.status === "draft" || p.status === "running");
-        setPlan(live ?? plans.find((p) => p.status === "finished") ?? null);
-      })
-      .catch(() => setPlan(null));
-  }, [session?.project_root]);
-
-  // What the watchers found in this project, re-read when another comes to the front.
-  useEffect(() => {
-    if (!session?.project_root) return;
-    invoke<WatchStatus>("watch_status")
-      .then((status) => setFindings(status.findings))
-      .catch(() => setFindings([]));
-  }, [session?.project_root]);
+    for (const root of projectRoots.split("\n").filter(Boolean)) {
+      if (loadedRoots.current.has(root)) continue;
+      loadedRoots.current.add(root);
+      invoke<Plan[]>("list_plans", { project: root })
+        .then((plans) => {
+          const live = plans.find((p) => p.status === "draft" || p.status === "running");
+          setPlanBy((prev) => ({ ...prev, [root]: live ?? plans.find((p) => p.status === "finished") ?? null }));
+        })
+        .catch(() => {});
+      invoke<WatchStatus>("watch_status", { project: root })
+        .then((status) => setFindingsBy((prev) => ({ ...prev, [root]: status.findings })))
+        .catch(() => {});
+      invoke<HarnessEvent[]>("worker_snapshot", { project: root })
+        .then((events) => {
+          if (events.length === 0) return;
+          const replayed = events.reduce(reduceWorkers, {} as Record<string, Worker>);
+          for (const id of Object.keys(replayed)) workerProject.current[id] = root;
+          // Live events win over the replay.
+          setWorkers((live) => ({ ...replayed, ...live }));
+          setChangesKey((key) => key + 1);
+        })
+        .catch(() => {});
+    }
+  }, [projectRoots]);
 
   // The watchers' clock: one pass a minute for every open project, home included. Each
   // pass checks schedules; GitHub only as often as that project's watchers say.
@@ -427,11 +469,20 @@ export default function App() {
     }
   }, []);
 
+  // The head agent added or made a project from the chat: it joins the sidebar.
+  useEffect(() => {
+    const off = listen<string>("harness://changed", ({ payload }) => {
+      if (payload === "projects") void refreshProjects();
+    });
+    return () => void off.then((stop) => stop());
+  }, [refreshProjects]);
+
   /** Open (creating if need be) the home folder, the chat the app lands in. */
   const openHome = useCallback(async () => {
     setHomeError(null);
     try {
       const info = await invoke<SessionInfo>("open_home");
+      setHome(info);
       startFirst(info);
       setView("session");
       setActivePane("inbox");
@@ -443,36 +494,36 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshProjects]);
 
-  // At launch: straight into the home chat, no folder to pick first. Then the projects
-  // that were open last time come back (suspended: no agent runs until one is opened),
-  // and the one that was in front comes forward with its conversation.
+  // At launch: straight into the home chat and everything waiting, no folder to pick
+  // first. The projects from last time come back beside it; none needs an agent of its
+  // own, since the one head agent works in all of them.
   const opened = useRef(false);
-  const focusRef = useRef<(projectRoot: string) => Promise<void>>(async () => {});
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
     void (async () => {
       await openHome();
-      const front = await invoke<string | null>("reopen_projects").catch(() => null);
+      await invoke<string | null>("reopen_projects").catch(() => null);
       await refreshProjects();
-      if (front) await focusRef.current(front);
     })();
   }, [openHome, refreshProjects]);
 
-  /** Switch projects, resetting the panes that belong to the one being left. */
+  /**
+   * Put a project in view: the inbox and Flow narrow to it, and its page opens. The chat
+   * and the head agent stay as they are. Home is everything again.
+   */
   const focusProject = useCallback(
     async (projectRoot: string) => {
-      if (projectRoot === session?.project_root) return;
+      if (projectRoot === session?.project_root) {
+        if (projectRoot !== homeRoot) setActivePane("project");
+        return;
+      }
       setSwitching(true);
       try {
         const info = await invoke<SessionInfo>("focus_project", { project: projectRoot });
-        headRun.current = null;
-        setChat([]);
-        setWorkers({});
-        setFlows([]);
         setSelectedWorker(null);
-        setBusy(false);
         setSession(info);
+        setActivePane(info.home ? "inbox" : "project");
         await refreshProjects();
       } catch (err) {
         setChat((prev) => [...prev, { kind: "notice", text: String(err), tone: "error" }]);
@@ -482,51 +533,39 @@ export default function App() {
     },
     [refreshProjects, session],
   );
-  focusRef.current = focusProject;
 
   const closeProject = useCallback(
     async (projectRoot: string) => {
       await invoke("close_project", { project: projectRoot }).catch(() => {});
       const remaining = await invoke<ProjectView[]>("list_projects").catch(() => []);
       setProjects(remaining);
-      // Closing the project in front leaves nothing to show; fall back to another open
-      // one, or all the way to the start gate.
-      if (session?.project_root === projectRoot) {
-        if (remaining.length > 0) await focusProject(remaining[0].project_root);
-        else {
-          // Nothing left open: back to the home chat rather than an empty window.
-          setSession(null);
-          setChat([]);
-          setWorkers({});
-          headRun.current = null;
-          void openHome();
-        }
-      }
+      loadedRoots.current.delete(projectRoot);
+      setPlanBy(({ [projectRoot]: _plan, ...rest }) => rest);
+      setFindingsBy(({ [projectRoot]: _found, ...rest }) => rest);
+      setWorkers((prev) =>
+        Object.fromEntries(Object.entries(prev).filter(([id]) => workerProject.current[id] !== projectRoot)),
+      );
+      // Removing the project in view goes back to everything.
+      if (session?.project_root === projectRoot && homeRoot) await focusProject(homeRoot);
     },
-    [session, focusProject],
+    [session, homeRoot, focusProject],
   );
 
-  // Opening a project, or coming back to one, replays its workers so the rail and the
-  // reviews waiting show what happened while this window wasn't watching, including
-  // work an earlier run of the app left on its branches. Live events win over the replay.
-  const frontProject = session?.project_root ?? null;
-  useEffect(() => {
-    if (!frontProject) return;
-    let cancelled = false;
-    invoke<HarnessEvent[]>("worker_snapshot", { project: frontProject })
-      .then((events) => {
-        if (cancelled || events.length === 0) return;
-        const replayed = events.reduce(reduceWorkers, {} as Record<string, Worker>);
-        setWorkers((live) => ({ ...replayed, ...live }));
-        setChangesKey((key) => key + 1);
-      })
-      .catch(() => {
-        // A readout; the project still opens without it.
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [frontProject]);
+  /** Add a folder as a project: pick it, and Meridian sets up whatever it lacks. */
+  const addProject = useCallback(async () => {
+    const picked = await pickFolder({ directory: true, multiple: false, title: "Add a project" });
+    if (typeof picked !== "string") return;
+    try {
+      const info = await invoke<SessionInfo>("add_project", { projectRoot: picked });
+      await refreshProjects();
+      setView("session");
+      setSession(info);
+      setActivePane("project");
+    } catch (err) {
+      setChat((prev) => [...prev, { kind: "notice", tone: "error", text: `Could not add ${picked}: ${String(err)}` }]);
+      setActivePane("chat");
+    }
+  }, [refreshProjects]);
 
   const refreshUsage = useCallback(async () => {
     try {
@@ -537,10 +576,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session?.project_root) return;
+    if (!homeRoot) return;
     setHeadTrusted(false);
     void invoke<boolean>("head_trust").then(setHeadTrusted).catch(() => {});
-  }, [session?.project_root]);
+  }, [homeRoot]);
 
   // Whether workers can start here at all: a brand-new repository has nothing to branch from.
   useEffect(() => {
@@ -548,13 +587,12 @@ export default function App() {
     void checkCommits();
   }, [session?.project_root]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A project's earlier conversation, restored when it comes to the front — after an app
-  // restart or a switch, the head agent resumes its conversation, and now so does the chat.
-  const projectRoot = session?.project_root;
+  // The head agent's earlier conversation, restored at launch: it resumes its
+  // conversation, and so does the chat.
   useEffect(() => {
-    if (!projectRoot) return;
+    if (!homeRoot) return;
     let cancelled = false;
-    invoke<HarnessEvent[]>("chat_history", { project: projectRoot })
+    invoke<HarnessEvent[]>("chat_history", { project: homeRoot })
       .then((events) => {
         if (cancelled) return;
         const restored = historyToChat(events);
@@ -576,7 +614,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [projectRoot]);
+  }, [homeRoot]);
 
   useEffect(() => {
     if (!session) return;
@@ -584,19 +622,12 @@ export default function App() {
     const unlisten = listen<ProjectHarnessEvent>("harness://event", ({ payload }) => {
       // Any project's head reports its MCP servers as it starts; kept per project so the
       // Tools view shows the truth for whichever is in front.
-      if (
-        payload.type === "session_started" &&
-        payload.run_id.startsWith("orchestrator-") &&
-        payload.project === session.project_root
-      ) {
+      const fromHead = payload.project === homeRoot;
+      if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-") && fromHead) {
         setHeadModel(payload.model);
         setHeadPrompt(null);
       }
-      if (
-        payload.type === "prompt_size" &&
-        payload.run_id.startsWith("orchestrator-") &&
-        payload.project === session.project_root
-      ) {
+      if (payload.type === "prompt_size" && payload.run_id.startsWith("orchestrator-") && fromHead) {
         setHeadPrompt(payload.tokens);
       }
       if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-")) {
@@ -610,21 +641,25 @@ export default function App() {
         }));
       }
 
-      // Every open project emits on this one channel. Another project's events must not
-      // land in this project's chat or worker rail — but they do change what the sidebar
-      // should say, which is the whole point of showing work happening elsewhere.
-      if (payload.project !== session.project_root) {
-        void refreshProjects();
-        return;
+      // Every project emits on this one channel, each event tagged with its project. The
+      // head agent's own events come from home and make the chat. A project's workers go
+      // into the one worker table and Flow, tagged, and what it lands shows in the chat
+      // too, since the head agent sent them; the project in view decides what is shown.
+      const inView = payload.project === session.project_root;
+      if (!fromHead) void refreshProjects();
+      if ("worker_id" in payload && typeof payload.worker_id === "string" && !workerProject.current[payload.worker_id]) {
+        workerProject.current[payload.worker_id] = payload.project;
       }
 
       if (payload.type === "subagent_started") {
         subagentRoles.current[payload.tool_use_id] = payload.subagent_type;
       }
-      setChat((prev) => reduceChat(prev, payload, headRun));
+      if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
+        setChat((prev) => reduceChat(prev, payload, headRun));
+      }
       const flow = toFlow(payload, headRun.current, workersRef.current);
-      if (flow) setFlows((prev) => [flow, ...prev].slice(0, 300));
-      if (CHANGES_CODE.has(payload.type)) setChangesKey((key) => key + 1);
+      if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
+      if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
       setWorkers((prev) => reduceWorkers(prev, payload));
 
       if (payload.type === "api_retry") {
@@ -637,24 +672,29 @@ export default function App() {
       if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
       if (payload.type === "plan_updated") {
         const incoming = payload.plan;
-        setPlan((current) => {
+        setPlanBy((prev) => {
+          const current = prev[payload.project] ?? null;
           // A discarded plan leaves the board only if it is the one on it.
-          if (incoming.status === "discarded") return current?.id === incoming.id ? null : current;
-          return incoming;
+          const next = incoming.status === "discarded" ? (current?.id === incoming.id ? null : current) : incoming;
+          return { ...prev, [payload.project]: next };
         });
         if (incoming.status === "draft") {
-          setActivePane("plan");
+          // A plan for the project in view opens; one elsewhere waits in the inbox.
+          if (inView) setActivePane("plan");
           void notifyIfAway("The head agent proposed a plan", incoming.title);
         }
       }
       if (payload.type === "watch_updated") {
         const incoming = payload.finding;
-        setFindings((prev) => [incoming, ...prev.filter((f) => f.id !== incoming.id)]);
+        setFindingsBy((prev) => ({
+          ...prev,
+          [payload.project]: [incoming, ...(prev[payload.project] ?? []).filter((f) => f.id !== incoming.id)],
+        }));
         if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
       }
       if (payload.type === "night_updated") {
         const incoming = payload.report;
-        setNight(incoming);
+        if (inView) setNight(incoming);
         if (incoming.status !== "running" && !incoming.proposed_as) {
           const kept = incoming.experiments.filter((e) => e.kept).length;
           void notifyIfAway(
@@ -728,7 +768,7 @@ export default function App() {
     return () => {
       void unlisten.then((off) => off());
     };
-  }, [session, refreshUsage, refreshProjects]);
+  }, [session, homeRoot, refreshUsage, refreshProjects]);
 
   /** `shown` is how it reads in the chat, when that differs — a 🎙 for what was said. */
   async function send(text: string, shown: string = text, images: ChatImage[] = []) {
@@ -821,7 +861,7 @@ export default function App() {
   // this covers Esc from anywhere else, and project navigation.
   useEffect(() => {
     if (!session) return;
-    const overlayOpen = Boolean(selectedWorker) || adding || limitsOpen;
+    const overlayOpen = Boolean(selectedWorker) || limitsOpen;
 
     function onKey(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
@@ -834,10 +874,6 @@ export default function App() {
       } else if (mod && event.key === "\\") {
         event.preventDefault();
         toggleNav();
-      } else if (event.key === "Escape" && adding) {
-        // The Open a project dialog closes first, like any other dialog.
-        event.preventDefault();
-        setAdding(false);
       } else if (event.key === "Escape" && view !== "session" && !overlayOpen) {
         // Out of Tools or Settings first; a second Esc can then stop a turn.
         event.preventDefault();
@@ -847,7 +883,7 @@ export default function App() {
         void stopTurn();
       } else if (mod && event.key.toLowerCase() === "n") {
         event.preventDefault();
-        setAdding(true);
+        void addProject();
       } else if (mod && /^[1-9]$/.test(event.key)) {
         const target = projects[Number(event.key) - 1];
         if (target) {
@@ -870,7 +906,7 @@ export default function App() {
 
   async function stopWorker(workerId: string) {
     try {
-      await invoke("stop_worker", { workerId });
+      await invoke("stop_worker", { workerId, project: projectOf(workerId) });
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
@@ -878,8 +914,9 @@ export default function App() {
 
   async function decide(workerId: string, approve: boolean, text?: string) {
     try {
-      if (approve) await invoke("approve_delegation", { workerId, task: text ?? null });
-      else await invoke("decline_delegation", { workerId, reason: text ?? null });
+      const project = projectOf(workerId);
+      if (approve) await invoke("approve_delegation", { workerId, task: text ?? null, project });
+      else await invoke("decline_delegation", { workerId, reason: text ?? null, project });
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
@@ -960,15 +997,15 @@ export default function App() {
 
   async function undoMerge(workerId: string) {
     try {
-      await invoke("undo_merge", { workerId });
+      await invoke("undo_merge", { workerId, project: projectOf(workerId) });
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
   }
 
-  async function watchAct(command: "watch_start" | "watch_dismiss", id: string) {
+  async function watchAct(command: "watch_start" | "watch_dismiss", id: string, project: string) {
     try {
-      await invoke(command, { id });
+      await invoke(command, { id, project });
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
@@ -976,7 +1013,7 @@ export default function App() {
 
   async function startHeld(workerId: string) {
     try {
-      await invoke("start_held_worker", { workerId });
+      await invoke("start_held_worker", { workerId, project: projectOf(workerId) });
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
     }
@@ -984,7 +1021,7 @@ export default function App() {
 
   async function resolveMerge(workerId: string, approve: boolean) {
     try {
-      await invoke(approve ? "approve_merge" : "reject_merge", { workerId });
+      await invoke(approve ? "approve_merge" : "reject_merge", { workerId, project: projectOf(workerId) });
       // A merge announces itself (with Undo) through its `merge_landed` event.
       if (!approve) {
         setChat((prev) => [...prev, { kind: "notice", tone: "info", text: `Discarded ${workerId}.` }]);
@@ -1027,7 +1064,7 @@ export default function App() {
       if (pane === "tools" || pane === "settings") {
         setView(pane);
       } else if (pane === "projects") {
-        setAdding(true);
+        void addProject();
       } else if (pane === "fleet") {
         // Models per role live in Settings now, under Build.
         setView("settings");
@@ -1070,7 +1107,6 @@ export default function App() {
     },
     openProject: async (root) => {
       const info = await invoke<SessionInfo>("start_session", { projectRoot: root, rolesPath: null, model: null });
-      setAdding(false);
       setView("session");
       if (!session) startFirst(info);
       else await focusProject(info.project_root);
@@ -1122,16 +1158,19 @@ export default function App() {
         </main>
       );
     }
+    // Home couldn't start (no Claude CLI, say): say why, and try again. There is no
+    // folder to pick instead; everything runs through the one head agent in home.
     return (
-      <StartGate
-        notice={`The home chat could not start: ${homeError}`}
-        onRetryHome={() => void openHome()}
-        onStarted={(info) => {
-          setHomeError(null);
-          startFirst(info);
-          void refreshProjects();
-        }}
-      />
+      <main className="gate opening">
+        <div className="window-drag" data-tauri-drag-region />
+        <div className="opening-mark">
+          <MeridianMark size={56} />
+          <p className="error">The head agent could not start: {homeError}</p>
+          <button className="primary" onClick={() => void openHome()}>
+            Try again
+          </button>
+        </div>
+      </main>
     );
   }
 
@@ -1162,7 +1201,9 @@ export default function App() {
         : [],
     ),
     ...Object.values(workers).flatMap((worker): InboxItem[] => {
-      const meta = [worker.role, worker.provider, worker.branch].filter(Boolean).join(" · ");
+      // In the combined inbox each item says which project it's in.
+      const where = everything && worker.project && worker.project !== homeRoot ? nameOf(worker.project) : null;
+      const meta = [where, worker.role, worker.provider, worker.branch].filter(Boolean).join(" · ");
       if (worker.status === "awaiting_approval") {
         return [{
           key: `approve-${worker.id}`,
@@ -1192,7 +1233,7 @@ export default function App() {
           body: worker.task,
           actions: [
             { label: "Start now", primary: true, run: () => void startHeld(worker.id) },
-            { label: "Stop", run: () => void invoke("stop_worker", { workerId: worker.id }) },
+            { label: "Stop", run: () => void stopWorker(worker.id) },
           ],
         }];
       }
@@ -1202,9 +1243,11 @@ export default function App() {
       }
       return [];
     }),
-    ...findings
-      .filter((finding) => finding.state.state === "waiting")
-      .map((finding): InboxItem => {
+    ...Object.entries(findingsBy)
+      .filter(([root]) => inScope(root))
+      .flatMap(([root, found]) => found.map((finding) => ({ root, finding })))
+      .filter(({ finding }) => finding.state.state === "waiting")
+      .map(({ root, finding }): InboxItem => {
         const toHead = finding.action.type === "head";
         const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule", agent: "Watcher" }[finding.source];
         return {
@@ -1214,7 +1257,7 @@ export default function App() {
           // Red CI, then what a watcher read (an email waiting on you), issues, reviews, schedules.
           rank: { ci: 0, agent: 1, issue: 2, review: 3, schedule: 4 }[finding.source],
           title: finding.title,
-          sub: `${source} · ${finding.summary}`,
+          sub: `${everything && root !== homeRoot ? `${nameOf(root)} · ` : ""}${source} · ${finding.summary}`,
           meta: finding.url ?? undefined,
           evidence: [
             {
@@ -1228,24 +1271,35 @@ export default function App() {
             {
               label: toHead ? "Send to the head agent" : finding.source === "ci" ? "Start a fix" : "Start",
               primary: true,
-              run: () => void watchAct("watch_start", finding.id),
+              run: () => void watchAct("watch_start", finding.id, root),
             },
             ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
-            { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id) },
+            { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id, root) },
           ],
         };
       }),
-    ...(plan?.status === "draft"
-      ? [{
-          key: `plan-${plan.id}`,
-          kind: "plan" as const,
-          category: "build" as const,
-          title: plan.title,
-          sub: `A plan of ${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}, ready to run or edit`,
-          evidence: [],
-          actions: [{ label: "Open the plan", primary: true, run: toPane("plan") }],
-        }]
-      : []),
+    ...Object.entries(planBy)
+      .filter(([root, draft]) => inScope(root) && draft?.status === "draft")
+      .map(([root, draft]): InboxItem => ({
+        key: `plan-${draft!.id}`,
+        kind: "plan",
+        category: "build",
+        title: draft!.title,
+        sub: `${everything && root !== homeRoot ? `${nameOf(root)} · ` : ""}A plan of ${draft!.steps.length} step${draft!.steps.length === 1 ? "" : "s"}, ready to run or edit`,
+        evidence: [],
+        actions: [
+          {
+            label: "Open the plan",
+            primary: true,
+            // The board shows the plan of the project in view, so go there first.
+            run: () => {
+              setView("session");
+              if (root === scope) setActivePane("plan");
+              else void focusProject(root).then(() => setActivePane("plan"));
+            },
+          },
+        ],
+      })),
     ...(night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept)
       ? [{
           key: `night-${night.id}`,
@@ -1375,7 +1429,11 @@ export default function App() {
   }
   const projectRepo = repos.find((repo) => repo.path === "") ?? repos[0] ?? null;
   const workerList = Object.values(workers).sort((a, b) => b.startedAt - a.startedAt);
-  const selected = selectedWorker ? workers[selectedWorker] : null;
+  const currentProject = everything ? undefined : projects.find((p) => p.project_root === scope);
+  const selected = selectedWorker
+    ? (workers[selectedWorker] ??
+      (allWorkers[selectedWorker] ? { ...allWorkers[selectedWorker], project: projectOf(selectedWorker) ?? undefined } : null))
+    : null;
 
   const micButton = (
     <button
@@ -1408,13 +1466,31 @@ export default function App() {
       <header className="titlebar" data-tauri-drag-region>
         <span className="title" data-tauri-drag-region title={session.project_root}>
           <MeridianMark size={16} />
-          <span className="titlebar-project">
-            {session.home ? "Home" : session.project_root.split("/").filter(Boolean).pop() ?? session.project_root}
-          </span>
+          <span className="titlebar-project">{everything ? "Everything" : nameOf(session.project_root)}</span>
+          {!everything && homeRoot && (
+            <button
+              className="scope-clear"
+              onClick={() => void focusProject(homeRoot)}
+              title="Back to everything: every project's work in one inbox"
+              aria-label="Show everything"
+            >
+              ×
+            </button>
+          )}
         </span>
         {/* The pane's tabs live in the title bar: one band across the top, not two. */}
         {view === "session" && (
         <nav className="pane-tabs" role="tablist" aria-label="Main pane">
+          {!everything && (
+            <button
+              role="tab"
+              aria-selected={activePane === "project"}
+              className={activePane === "project" ? "active" : ""}
+              onClick={() => setActivePane("project")}
+            >
+              Project
+            </button>
+          )}
           <button
             role="tab"
             aria-selected={activePane === "inbox"}
@@ -1549,7 +1625,7 @@ export default function App() {
           projects={projects}
           onFocus={focusProject}
           onClose={closeProject}
-          onAdd={() => setAdding(true)}
+          onAdd={() => void addProject()}
           view={view}
           onView={(next) => {
             if (next === "github") setGithubRepo("");
@@ -1589,7 +1665,7 @@ export default function App() {
           {view === "tools" && (
             <ToolsView
               projectRoot={session.project_root}
-              mcpStatus={mcpStatus[session.project_root] ?? null}
+              mcpStatus={(homeRoot && mcpStatus[homeRoot]) || null}
               onClose={() => setView("session")}
               onMakePlugin={(description) => {
                 setView("session");
@@ -1652,11 +1728,28 @@ export default function App() {
                 />
               </div>
             )}
+            {activePane === "project" && currentProject && (
+              <div className="tab-panel inbox-panel" role="tabpanel">
+                <ProjectPage
+                  key={currentProject.project_root}
+                  project={currentProject}
+                  workers={workers}
+                  refreshKey={changesKey}
+                  onSelectWorker={setSelectedWorker}
+                  onAsk={(text) => {
+                    setActivePane("chat");
+                    void send(text);
+                  }}
+                  onOpenSettings={() => setView("settings")}
+                  onRemove={() => void closeProject(currentProject.project_root)}
+                />
+              </div>
+            )}
             {activePane === "flow" && (
               <div className="tab-panel flow-panel" role="tabpanel">
                 <FlowView
                   workers={workerList}
-                  flows={flows}
+                  flows={everything ? flows : flows.filter((flow) => flow.project === scope)}
                   headBusy={busy}
                   headModel={headModel}
                   plan={plan}
@@ -1682,7 +1775,7 @@ export default function App() {
                 labelFor={(runId) =>
                   runId === headRun.current
                     ? "Head agent"
-                    : workers[runId]?.role ?? subagentRoles.current[runId] ?? "A worker"
+                    : allWorkers[runId]?.role ?? subagentRoles.current[runId] ?? "A worker"
                 }
                 onSelectWorker={setSelectedWorker}
                 onUndo={(id) => void undoMerge(id)}
@@ -1692,7 +1785,7 @@ export default function App() {
                 }}
                 onPermission={(id, decision) => void answerPermission(id, decision)}
                 model={headModel}
-                home={session.home}
+                home
                 queued={queued.map((m) => m.shown || (m.images.length ? `${m.images.length} image(s)` : ""))}
                 onUnqueue={(index) => setQueued((prev) => prev.filter((_, i) => i !== index))}
                 promptTokens={headPrompt}
@@ -1794,20 +1887,6 @@ export default function App() {
 
       {limitsOpen && (
         <LimitsPanel quotas={quotas} usage={usage} onClose={() => setLimitsOpen(false)} />
-      )}
-
-      {adding && (
-        <div className="drawer-scrim" onClick={() => setAdding(false)}>
-          <div className="add-project">
-            <StartGate
-              onClose={() => setAdding(false)}
-              onStarted={(info) => {
-                setAdding(false);
-                void focusProject(info.project_root);
-              }}
-            />
-          </div>
-        </div>
       )}
 
       {sideOpen && (
@@ -2414,6 +2493,13 @@ function toFlow(
 }
 
 /** Events after which the code may look different. */
+/**
+ * What a project's engine says that belongs in the chat beside the head agent's own
+ * words: its work landing, or not. The rest of a project's events show in the inbox,
+ * Flow and the worker rail.
+ */
+const PROJECT_CHAT_EVENTS = new Set<HarnessEvent["type"]>(["merge_landed", "merge_reverted", "merge_not_landed"]);
+
 const CHANGES_CODE = new Set<HarnessEvent["type"]>([
   "worker_spawned",
   "worker_finished",

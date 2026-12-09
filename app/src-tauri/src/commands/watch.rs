@@ -1,8 +1,8 @@
 //! Watchers: the window's timer drives a pass per open project; findings are started or
 //! dismissed from the inbox, and configured in Settings › Watchers.
 
-use crate::commands::sessions::{harness_for, key_for};
-use crate::{AppState, Head};
+use crate::commands::sessions::{harness_for, key_for, message_head, HeadMessage};
+use crate::AppState;
 use harness_core::engine::{HeadDelivery, WatchStatus};
 use harness_core::watch::WatchConfig;
 use tauri::State;
@@ -84,23 +84,12 @@ pub(crate) async fn watch_dismiss(
         .map_err(|e| format!("{e:#}"))
 }
 
-/// Send a finding's message to the project's head agent. One that can't arrive (the
-/// head agent is suspended) goes back to waiting, rather than looking done.
+/// Send a finding's message to the head agent, tagged with its project. One that can't
+/// arrive (the head agent is down) goes back to waiting, rather than looking done.
 async fn deliver(state: &AppState, key: &str, delivery: HeadDelivery) {
-    let failed = {
-        let mut projects = state.projects.lock().await;
-        match projects.get_mut(key) {
-            Some(session) => match &mut session.head {
-                Head::Live(orchestrator) => orchestrator
-                    .send_routed(&delivery.text, &[], None)
-                    .await
-                    .err()
-                    .map(|e| format!("{e:#}")),
-                _ => Some("the head agent is suspended; open the project to send it".into()),
-            },
-            None => Some("the project closed".into()),
-        }
-    };
+    let failed = message_head(state, key, &delivery.text, HeadMessage::Send)
+        .await
+        .err();
     if let Some(why) = failed {
         if let Ok(harness) = harness_for(state, Some(key.to_string())).await {
             let _ = harness.reopen_finding(&delivery.finding_id, &why).await;

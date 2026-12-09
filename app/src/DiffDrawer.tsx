@@ -118,6 +118,7 @@ export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUnd
     try {
       await invoke<number>("revise_worker", {
         workerId: worker.id,
+        project: worker.project ?? null,
         note,
         comments: commentList,
       });
@@ -138,6 +139,7 @@ export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUnd
     try {
       await invoke<number>("revise_worker", {
         workerId: worker.id,
+        project: worker.project ?? null,
         note: "Your change no longer merges with my branch. Resolve the merge conflicts, keeping what both sides meant, and change nothing else.",
         comments: [],
       });
@@ -153,7 +155,7 @@ export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUnd
   useEffect(() => {
     if (worker.verification || !worker.branch) return;
     let cancelled = false;
-    invoke<Verification | null>("worker_verification", { workerId: worker.id })
+    invoke<Verification | null>("worker_verification", { workerId: worker.id, project: worker.project ?? null })
       .then((found) => !cancelled && setFetched(found))
       .catch(() => {});
     return () => {
@@ -177,7 +179,7 @@ export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUnd
     setLoadingPatch(true);
     setPatchError(null);
 
-    invoke<Patch>("worker_patch", { workerId: worker.id })
+    invoke<Patch>("worker_patch", { workerId: worker.id, project: worker.project ?? null })
       .then((result) => {
         if (!cancelled) setPatch(result);
       })
@@ -545,7 +547,7 @@ function PullRequestSection({
     if (!composing) return;
     sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
     let cancelled = false;
-    invoke<PrPlan>("pull_request_plan", { workerId: worker.id })
+    invoke<PrPlan>("pull_request_plan", { workerId: worker.id, project: worker.project ?? null })
       .then((found) => {
         if (cancelled) return;
         setPlan(found);
@@ -562,7 +564,7 @@ function PullRequestSection({
     try {
       const view = await invoke<(PullRequest & { status: PrStatus | null }) | null>(
         "pull_request_status",
-        { workerId: worker.id },
+        { workerId: worker.id, project: worker.project ?? null },
       );
       setStatus(view?.status ?? null);
     } catch {
@@ -580,7 +582,7 @@ function PullRequestSection({
     setSending(true);
     setError(null);
     try {
-      await invoke<PullRequest>("open_pull_request", { workerId: worker.id, draft });
+      await invoke<PullRequest>("open_pull_request", { workerId: worker.id, project: worker.project ?? null, draft });
     } catch (err) {
       setError(String(err));
     } finally {

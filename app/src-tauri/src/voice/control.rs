@@ -388,6 +388,15 @@ pub async fn prepare_project(path: &str) -> Result<String, String> {
     Ok(root)
 }
 
+/// A new folder with a git repository and the default fleet, for the head agent: under
+/// `parent`, or ~/Projects. Never beside the home folder, which is not a project.
+pub async fn new_project(name: &str, parent: Option<&str>) -> Result<String, String> {
+    let path =
+        projects::new_project_folder(name, parent, None, &home()?).map_err(|e| format!("{e:#}"))?;
+    std::fs::create_dir_all(&path).map_err(|e| format!("making {}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
 /// A new folder with a git repository and the default fleet.
 pub async fn make_project(
     app: &AppHandle,

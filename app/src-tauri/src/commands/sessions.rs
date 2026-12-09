@@ -1,4 +1,9 @@
-//! Opening, reopening, focusing and closing projects, and restarting a project's head agent.
+//! Opening, reopening, focusing and closing projects, and restarting the head agent.
+//!
+//! There is one head agent, in the home folder. Every other project opens with its own
+//! engine (fleet, worktrees, history, checks) but no head agent of its own: the home head
+//! reaches it through the shared [`harness_core::directory::Directory`]. Focusing a
+//! project only changes which one the window shows; nothing starts or stops.
 
 use crate::commands::extensions::load_extras;
 use crate::commands::projects::roles_file;
@@ -19,7 +24,7 @@ use tauri::{AppHandle, Manager, State};
 #[derive(Serialize)]
 pub struct SessionInfo {
     session_id: String,
-    project_root: String,
+    pub(crate) project_root: String,
     mcp_url: String,
     roles: Vec<RoleView>,
     backends: Vec<DetectedBackend>,
@@ -66,9 +71,9 @@ pub(crate) async fn start_session(
     Ok(info)
 }
 
-/// Open a project. Live, it starts its head agent and comes to the front. Otherwise it
-/// opens suspended, behind the one in front: its engine, workers and history are ready,
-/// with no agent process until it's focused. That's how projects come back at launch.
+/// Open a project: its engine, workers and history. Only home starts a head agent (when
+/// `live`); any other project is entered in the directory for that head agent to work
+/// in. `live` also brings it into view.
 pub(crate) async fn open_session(
     app: &AppHandle,
     state: &AppState,
@@ -78,15 +83,16 @@ pub(crate) async fn open_session(
     live: bool,
 ) -> Result<SessionInfo, String> {
     let key = project_key(&project_root);
+    let home = harness_core::orchestrator::is_home(&PathBuf::from(&key));
 
-    // Already open: bring it to the front, waking its head agent if it was suspended.
+    // Already open: bring it to the front (home's head agent back up, if it was down).
     {
         let mut projects = state.projects.lock().await;
         if let Some(session) = projects.get_mut(&key) {
             if !live {
                 return Ok(describe(&key, session).await);
             }
-            if !session.is_live() {
+            if home && !session.is_live() {
                 relaunch_head(app, &key, session).await?;
             }
             let info = describe(&key, session).await;
@@ -166,7 +172,16 @@ pub(crate) async fn open_session(
         key.clone(),
         worker_events,
     );
-    let (head, mcp_url, resumed_head_session) = if live {
+    if home {
+        harness.set_directory(state.directory.clone()).await;
+    } else {
+        state
+            .directory
+            .insert(PathBuf::from(&key), Arc::clone(&harness))
+            .await;
+    }
+    // Only home has a head agent; a project is worked through it.
+    let (head, mcp_url, resumed_head_session) = if live && home {
         let (orchestrator, orchestrator_events) = Orchestrator::start(
             Arc::clone(&harness),
             &project,
@@ -233,7 +248,7 @@ pub(crate) async fn open_session(
 }
 
 /// Keep which projects are open, and which is in front, for the next launch.
-async fn remember_open_projects(state: &AppState) {
+pub(crate) async fn remember_open_projects(state: &AppState) {
     let Some(path) = open_projects::path() else {
         return;
     };
@@ -330,6 +345,57 @@ pub(crate) async fn key_for(state: &AppState, project: Option<String>) -> Result
     }
 }
 
+/// The home folder's key: where the one head agent lives.
+pub(crate) async fn head_key(state: &AppState) -> Result<String, String> {
+    state
+        .projects
+        .lock()
+        .await
+        .iter()
+        .find(|(_, session)| harness_core::orchestrator::is_home(&session.project_root))
+        .map(|(key, _)| key.clone())
+        .ok_or_else(|| "the home chat is not open".to_string())
+}
+
+/// How a line reaches the head agent: as the person's turn, or as Meridian's notice.
+pub(crate) enum HeadMessage {
+    Send,
+    Notify,
+}
+
+/// Send the one head agent a line about `from_project`, tagged with the project's name
+/// when it isn't home, so the head agent knows which project to pass back to its tools.
+/// A head agent that is down is not woken for it.
+pub(crate) async fn message_head(
+    state: &AppState,
+    from_project: &str,
+    text: &str,
+    how: HeadMessage,
+) -> Result<(), String> {
+    let key = head_key(state).await?;
+    let text = if from_project == key {
+        text.to_string()
+    } else {
+        format!(
+            "[{}] {text}",
+            harness_core::directory::project_name(std::path::Path::new(from_project))
+        )
+    };
+    let mut projects = state.projects.lock().await;
+    let Some(Session {
+        head: Head::Live(orchestrator),
+        ..
+    }) = projects.get_mut(&key)
+    else {
+        return Err("the head agent is not running".into());
+    };
+    match how {
+        HeadMessage::Send => orchestrator.send_routed(&text, &[], None).await,
+        HeadMessage::Notify => orchestrator.notify(&text).await,
+    }
+    .map_err(|e| format!("{e:#}"))
+}
+
 /// The running session's fleet, re-probed.
 ///
 /// `SessionInfo.roles` is a snapshot from session start; once a role can be reassigned
@@ -381,7 +447,8 @@ pub(crate) async fn reconnect_head(
     state: State<'_, AppState>,
     project: Option<String>,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    let _ = project; // One head agent: it lives in home, whichever project is in front.
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)
@@ -397,7 +464,8 @@ pub(crate) async fn new_conversation(
     state: State<'_, AppState>,
     project: Option<String>,
 ) -> Result<(), String> {
-    let key = key_for(&state, project).await?;
+    let _ = project; // One head agent: it lives in home, whichever project is in front.
+    let key = head_key(&state).await?;
     let mut projects = state.projects.lock().await;
     let session = projects
         .get_mut(&key)
@@ -518,10 +586,8 @@ pub(crate) async fn list_projects(state: State<'_, AppState>) -> Result<Vec<Proj
     Ok(out)
 }
 
-/// Bring a project to the front, suspending the one being left.
-///
-/// A project only suspends once its workers have settled: shutting the head agent down
-/// while a worker is still running would strand the result nobody is left to report.
+/// Show a project in the window: its inbox, Flow and page. Nothing starts or stops;
+/// the head agent stays the same one, in the home folder.
 #[tauri::command]
 pub(crate) async fn focus_project(
     app: AppHandle,
@@ -529,24 +595,12 @@ pub(crate) async fn focus_project(
     project: String,
 ) -> Result<SessionInfo, String> {
     let key = project_key(&project);
-    let previous = state.active.lock().await.clone();
-
     let mut projects = state.projects.lock().await;
-    if !projects.contains_key(&key) {
-        return Err("that project is not open".into());
-    }
-
-    if let Some(previous) = previous.filter(|previous| previous != &key) {
-        if let Some(leaving) = projects.get_mut(&previous) {
-            leaving.suspend().await;
-        }
-    }
-
     let session = projects.get_mut(&key).ok_or("that project is not open")?;
-    if !session.is_live() {
+    // Home's head agent is the one thing that runs; bring it back if it went down.
+    if harness_core::orchestrator::is_home(&session.project_root) && !session.is_live() {
         relaunch_head(&app, &key, session).await?;
     }
-
     let info = describe(&key, session).await;
     drop(projects);
     *state.active.lock().await = Some(key);
@@ -575,6 +629,8 @@ async fn shut_project(state: &AppState, key: &str) -> Result<(), String> {
     let Some(mut session) = projects.remove(&key) else {
         return Ok(());
     };
+    state.directory.remove(&session.project_root).await;
+    state.directory.remove(std::path::Path::new(&key)).await;
     // A night shift is not left running where nobody can see or stop it. What it kept
     // stays on its branch.
     session.harness.stop_night().await;
