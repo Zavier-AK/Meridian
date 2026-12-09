@@ -26,11 +26,20 @@ export function monogram(name: string): string {
   return letters.toUpperCase();
 }
 
-/** A stable hue per project name, so a tile keeps its colour between launches. */
+/** A stable hue per project name, so a dot keeps its colour between launches. */
 function hue(name: string): number {
   let hash = 0;
   for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
   return hash % 360;
+}
+
+/**
+ * A project's dot: the palette's accent and its two companions for the first three,
+ * then a stable hue. Flow paints its islands with the same colours.
+ */
+export function projectColour(name: string, order: number): string {
+  const palette = ["var(--accent)", "var(--dot-2)", "var(--dot-3)"];
+  return order >= 0 && order < palette.length ? palette[order] : `hsl(${hue(name)} 55% 62%)`;
 }
 
 function projectState(project: ProjectView): string {
@@ -41,10 +50,10 @@ function projectState(project: ProjectView): string {
 }
 
 /**
- * The navigation rail: projects as tiles at the top, the app's other places at the
- * bottom. The first tile is everything, every project's work in one inbox; a project's
- * tile narrows the inbox and Flow to it and opens its page. None is a separate chat:
- * there is one head agent, and it works in all of them. Narrow by default, so the session gets the width; it widens to show names.
+ * The navigation rail: projects as a quiet list at the top, the app's other places at
+ * the bottom. The first row is all work, every project's in one inbox; a project's row
+ * narrows the inbox and Flow to it and opens its page. None is a separate chat:
+ * there is one head agent, and it works in all of them. Names by default; it narrows to dots.
  *
  * Every project shows its own running and to-review counts, not just the one in
  * front: forgetting a session is still going somewhere else is the easiest way to lose
@@ -66,61 +75,70 @@ export default function ProjectRail({
   return (
     <aside className={`nav-rail ${expanded ? "expanded" : ""}`} aria-label="Projects and places">
       <ul className="rail-projects">
-        {projects.map((project, index) => (
-          <li key={project.project_root}>
-            <button
-              className={`rail-item rail-project ${project.active ? "active" : ""}`}
-              onClick={() => {
-                onView("session");
-                onFocus(project.project_root);
-              }}
-              title={
-                project.home
-                  ? `Everything — every project's work in one inbox${index < 9 ? `\n⌘${index + 1}` : ""}`
-                  : `${project.name} — ${projectState(project)}\n${project.project_root}${index < 9 ? `\n⌘${index + 1}` : ""}`
-              }
-              aria-label={`${project.home ? "Everything" : project.name}, ${projectState(project)}`}
-              aria-current={project.active ? "page" : undefined}
-            >
-              <span
-                className={`monogram ${project.home ? "home" : ""}`}
-                style={{ "--hue": hue(project.name) } as React.CSSProperties}
+        <li className="rail-heading" aria-hidden="true">Projects</li>
+        {projects.map((project, index) => {
+          const count = project.running_workers + project.pending_merges;
+          return (
+            <li key={project.project_root}>
+              <button
+                className={`rail-item rail-project ${project.active ? "active" : ""}`}
+                onClick={() => {
+                  onView("session");
+                  onFocus(project.project_root);
+                }}
+                title={
+                  project.home
+                    ? `All work: every project's work in one inbox${index < 9 ? `\n⌘${index + 1}` : ""}`
+                    : `${project.name}: ${projectState(project)}\n${project.project_root}${index < 9 ? `\n⌘${index + 1}` : ""}`
+                }
+                aria-label={`${project.home ? "All work" : project.name}, ${projectState(project)}`}
+                aria-current={project.active ? "page" : undefined}
               >
-                {project.home ? <MeridianMark size={18} /> : monogram(project.name)}
-                {project.running_workers > 0 && <span className="rail-running" aria-hidden />}
-                {project.pending_merges > 0 && (
-                  <span className="rail-badge" aria-hidden>
-                    {project.pending_merges}
+                {project.home ? (
+                  <span className="rail-dot-slot" aria-hidden>
+                    <MeridianMark size={13} />
+                  </span>
+                ) : (
+                  <span className="rail-dot-slot" aria-hidden>
+                    <span
+                      className={`project-dot ${project.running_workers > 0 ? "running" : ""}`}
+                      style={{ background: projectColour(project.name, index - 1) }}
+                    />
+                    <span className="rail-monogram">{monogram(project.name)}</span>
                   </span>
                 )}
-              </span>
-              <span className="rail-label">
-                <span className="rail-name">{project.home ? "Everything" : project.name}</span>
-                <span className="rail-meta">{projectState(project)}</span>
-              </span>
-            </button>
-            {/* Home is always there to come back to; only projects close. */}
-            {!project.home && (
-              <button
-                className="rail-close"
-                onClick={() => onClose(project.project_root)}
-                aria-label={`Remove ${project.name}`}
-                title="Remove from Meridian. Its folder, branches and history stay on disk."
-              >
-                ×
+                <span className="rail-label">
+                  <span className="rail-name">{project.home ? "All work" : project.name}</span>
+                </span>
+                {count > 0 && (
+                  <span className={`rail-count ${project.pending_merges > 0 ? "waiting" : ""}`} aria-hidden>
+                    {count}
+                  </span>
+                )}
               </button>
-            )}
-          </li>
-        ))}
+              {/* All work is always there to come back to; only projects close. */}
+              {!project.home && (
+                <button
+                  className="rail-close"
+                  onClick={() => onClose(project.project_root)}
+                  aria-label={`Remove ${project.name}`}
+                  title="Remove from Meridian. Its folder, branches and history stay on disk."
+                >
+                  ×
+                </button>
+              )}
+            </li>
+          );
+        })}
         <li>
           <button className="rail-item rail-add" onClick={onAdd} title="Add a project: pick a folder (⌘N). Or ask the head agent to make a new repository." aria-label="Add a project">
-            <span className="rail-icon">
-              <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
+            <span className="rail-dot-slot" aria-hidden>
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
                 <path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
               </svg>
             </span>
             <span className="rail-label">
-              <span className="rail-name">Add a project</span>
+              <span className="rail-name">Add project</span>
             </span>
           </button>
         </li>

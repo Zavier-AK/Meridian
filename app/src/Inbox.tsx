@@ -33,9 +33,14 @@ export type InboxItem = {
   body?: string;
   files?: string[];
   actions: InboxAction[];
+  /** The project it belongs to, and the worker behind it: Flow pins it there. */
+  project?: string | null;
+  workerId?: string;
+  /** The project's name, for the line above the title. */
+  where?: string;
 };
 
-export type InboxRunning = { id: string; role: string; doing: string };
+export type InboxRunning = { id: string; role: string; doing: string; task?: string };
 
 const ORDER: Record<InboxItem["kind"], number> = { ask: 0, approve: 1, watch: 2, review: 3, plan: 4, held: 5, night: 6 };
 const KIND_LABEL: Record<InboxItem["kind"], string> = {
@@ -59,19 +64,15 @@ type Filter = "all" | InboxItem["category"];
 export default function Inbox({
   items,
   running,
-  onAsk,
-  onOpenChat,
+  onSelectWorker,
 }: {
   items: InboxItem[];
   running: InboxRunning[];
-  onAsk: (text: string) => void;
-  onOpenChat: () => void;
+  onSelectWorker: (id: string) => void;
 }) {
   const [filter, setFilter] = useState<Filter>("all");
   const [openKey, setOpenKey] = useState<string | null>(null);
   const [tab, setTab] = useState<"evidence" | "files">("evidence");
-  const [draft, setDraft] = useState("");
-  const [sent, setSent] = useState(false);
 
   // Held work is listed, so it can be started early, but it doesn't need the person.
   const needs = items.filter((item) => item.kind !== "held").length;
@@ -97,24 +98,14 @@ export default function Inbox({
   // The first item starts open, so the most urgent thing is one glance away.
   const current = shown.find((item) => item.key === openKey) ?? (openKey === null ? shown[0] : undefined);
 
-  const submit = () => {
-    const text = draft.trim();
-    if (!text) return;
-    onAsk(text);
-    setDraft("");
-    setSent(true);
-  };
-
   return (
     <div className="inbox">
       <div className="inbox-column">
         <header className="inbox-head">
           <h1>{needs === 0 ? "Nothing needs you" : `${needs} ${needs === 1 ? "thing needs" : "things need"} you`}</h1>
           <p className="inbox-working">
-            {running.length === 0
-              ? "No agents are working right now."
-              : `${running.length} working: ${running.map((r) => `${r.role}${r.doing ? ` (${r.doing})` : ""}`).join(", ")}.`}
-            {held > 0 && ` ${held} held until the usage window resets.`}
+            {running.length === 0 ? "nothing running" : `${running.length} running`}
+            {held > 0 && ` · ${held} held for the window`}
           </p>
         </header>
 
@@ -146,21 +137,38 @@ export default function Inbox({
             const open = current?.key === item.key;
             return (
               <li key={item.key} className={`inbox-item ${open ? "open" : ""}`}>
-                <button
-                  className="inbox-row"
-                  aria-expanded={open}
-                  onClick={() => {
-                    setOpenKey(open ? "" : item.key);
-                    setTab("evidence");
-                  }}
-                >
-                  <span className="inbox-dot" data-kind={item.kind} aria-hidden="true" />
-                  <span className="inbox-row-text">
-                    <span className="inbox-title">{item.title}</span>
-                    <span className="inbox-sub">{item.sub}</span>
-                  </span>
-                  <span className="inbox-kind mono">{KIND_LABEL[item.kind]}</span>
-                </button>
+                <div className="inbox-card">
+                  <button
+                    className="inbox-row"
+                    aria-expanded={open}
+                    onClick={() => {
+                      setOpenKey(open ? "" : item.key);
+                      setTab("evidence");
+                    }}
+                  >
+                    <span className="inbox-row-text">
+                      <span className="inbox-eyebrow mono">
+                        <span className="inbox-dot" data-kind={item.kind} aria-hidden="true" />
+                        {[item.where, KIND_LABEL[item.kind].toLowerCase()].filter(Boolean).join(" · ")}
+                      </span>
+                      <span className="inbox-title">{item.title}</span>
+                      <span className="inbox-sub">{item.sub}</span>
+                    </span>
+                  </button>
+                  {!open && (
+                    <span className="inbox-quick">
+                      {item.actions.slice(0, 2).map((action, i) => (
+                        <button
+                          key={action.label}
+                          className={i === 0 ? "pill primary" : "pill"}
+                          onClick={action.run}
+                        >
+                          {action.label}
+                        </button>
+                      ))}
+                    </span>
+                  )}
+                </div>
                 {open && (
                   <div className="inbox-detail">
                     {item.meta && <div className="inbox-meta mono">{item.meta}</div>}
@@ -211,39 +219,31 @@ export default function Inbox({
         </ul>
         {items.length > 0 && shown.length === 0 && <p className="inbox-empty">Nothing in {filter === "build" ? "Build" : "General"}.</p>}
 
-        <form
-          className="inbox-ask"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          <label htmlFor="inbox-ask-input" className="visually-hidden">
-            Ask the head agent
-          </label>
-          <input
-            id="inbox-ask-input"
-            value={draft}
-            onChange={(event) => {
-              setDraft(event.target.value);
-              setSent(false);
-            }}
-            placeholder="Ask for anything. Code goes to Build, the rest stays with the head agent."
-          />
-          <button type="submit" className="primary" disabled={!draft.trim()}>
-            Send
-          </button>
-        </form>
-        {sent && (
-          <p className="inbox-sent">
-            Sent to the head agent. What comes back lands here; the conversation is in{" "}
-            <button className="link" onClick={onOpenChat}>
-              Chat
-            </button>
-            .
-          </p>
+        {running.length > 0 && (
+          <section className="inbox-running" aria-label="Running">
+            <h2>Running</h2>
+            <ul>
+              {running.map((r) => (
+                <li key={r.id}>
+                  <button className="inbox-running-row" onClick={() => onSelectWorker(r.id)}>
+                    <span className="inbox-running-task">{r.task ? firstLine(r.task) : r.role}</span>
+                    <span className="inbox-running-who mono">{r.role}</span>
+                    <span className="inbox-running-bar mono" aria-label={r.doing ? `working: ${r.doing}` : "working"}>
+                      <span className="inbox-running-track" aria-hidden="true" />
+                      {r.doing ? r.doing.toLowerCase() : "working"}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
       </div>
     </div>
   );
+}
+
+function firstLine(text: string): string {
+  const line = text.split("\n").find((l) => l.trim()) ?? text;
+  return line.length > 90 ? `${line.slice(0, 89)}…` : line;
 }

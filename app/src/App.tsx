@@ -21,6 +21,7 @@ import AutonomyDial, { nextStop } from "./AutonomyDial";
 import PlanBoard from "./PlanBoard";
 import NotesView from "./NotesView";
 import { MeridianMark } from "./Brand";
+import FloatComposer from "./FloatComposer";
 import type { ChatImage } from "./images";
 import PluginPanel, { type PanelContext } from "./PluginPanel";
 import PluginCommands from "./PluginCommands";
@@ -137,9 +138,9 @@ export default function App() {
   const [quotas, setQuotas] = useState<QuotaReport | null>(null);
   /** The session, or one of the two full-pane views that replace it. */
   const [view, setView] = useState<AppView>("session");
-  // The navigation rail: icons alone, or with names beside them. Both side panels start
-  // collapsed every launch, leaving the room to the chat; they open when asked.
-  const [navExpanded, setNavExpanded] = useState(false);
+  // The navigation rail: projects by name, or narrowed to their dots. Names by default:
+  // the floating layout has the room, and the list is the way between projects.
+  const [navExpanded, setNavExpanded] = useState(true);
   function toggleNav() {
     setNavExpanded((expanded) => !expanded);
   }
@@ -1181,11 +1182,18 @@ export default function App() {
     setView("session");
     setActivePane(pane);
   };
+  // Where an item lives, for its eyebrow and for Flow's islands. Home is General: the
+  // head agent's own work.
+  const placeOf = (root: string | null | undefined) => ({
+    project: root ?? homeRoot,
+    where: !root || root === homeRoot ? "General" : nameOf(root),
+  });
   const inbox: InboxItem[] = [
     ...chat.flatMap((item): InboxItem[] =>
       item.kind === "permission" && item.state === "waiting"
         ? [{
             key: `ask-${item.requestId}`,
+            ...placeOf(homeRoot),
             kind: "ask" as const,
             category: "general" as const,
             title: `Allow: ${firstLine(item.description)}`,
@@ -1200,10 +1208,91 @@ export default function App() {
           }]
         : [],
     ),
-    ...Object.values(workers).flatMap((worker): InboxItem[] => {
-      // In the combined inbox each item says which project it's in.
-      const where = everything && worker.project && worker.project !== homeRoot ? nameOf(worker.project) : null;
-      const meta = [where, worker.role, worker.provider, worker.branch].filter(Boolean).join(" · ");
+    ...Object.values(workers).flatMap((worker): InboxItem[] =>
+      workerItems(worker).map((item) => ({ ...item, ...placeOf(worker.project), workerId: worker.id })),
+    ),
+    ...Object.entries(findingsBy)
+      .filter(([root]) => inScope(root))
+      .flatMap(([root, found]) => found.map((finding) => ({ root, finding })))
+      .filter(({ finding }) => finding.state.state === "waiting")
+      .map(({ root, finding }): InboxItem => {
+        const toHead = finding.action.type === "head";
+        const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule", agent: "Watcher" }[finding.source];
+        return {
+          key: `watch-${finding.id}`,
+          ...placeOf(root),
+          kind: "watch",
+          category: toHead && (finding.source === "schedule" || finding.source === "agent") ? "general" : "build",
+          // Red CI, then what a watcher read (an email waiting on you), issues, reviews, schedules.
+          rank: { ci: 0, agent: 1, issue: 2, review: 3, schedule: 4 }[finding.source],
+          title: finding.title,
+          sub: `${source} · ${finding.summary}`,
+          meta: finding.url ?? undefined,
+          evidence: [
+            {
+              label: "Goes to",
+              value: toHead ? "the head agent, as a message" : `a worker (${(finding.action.type === "delegate" && finding.action.role) || "the default role"})`,
+              tone: "info" as const,
+            },
+          ],
+          body: finding.detail || undefined,
+          actions: [
+            {
+              label: toHead ? "Send to the head agent" : finding.source === "ci" ? "Start a fix" : "Start",
+              primary: true,
+              run: () => void watchAct("watch_start", finding.id, root),
+            },
+            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
+            { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id, root) },
+          ],
+        };
+      }),
+    ...Object.entries(planBy)
+      .filter(([root, draft]) => inScope(root) && draft?.status === "draft")
+      .map(([root, draft]): InboxItem => ({
+        key: `plan-${draft!.id}`,
+        ...placeOf(root),
+        kind: "plan",
+        category: "build",
+        title: draft!.title,
+        sub: `A plan of ${draft!.steps.length} step${draft!.steps.length === 1 ? "" : "s"}, ready to run or edit`,
+        evidence: [],
+        actions: [
+          {
+            label: "Open the plan",
+            primary: true,
+            // The board shows the plan of the project in view, so go there first.
+            run: () => {
+              setView("session");
+              if (root === scope) setActivePane("plan");
+              else void focusProject(root).then(() => setActivePane("plan"));
+            },
+          },
+        ],
+      })),
+    ...(night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept)
+      ? [{
+          key: `night-${night.id}`,
+          ...placeOf(scope),
+          kind: "night" as const,
+          category: "build" as const,
+          title: "The night shift's report is ready",
+          sub: `${night.experiments.filter((e) => e.kept).length} of ${night.experiments.length} kept`,
+          evidence: [],
+          actions: [{ label: "Open the report", primary: true, run: toPane("night") }],
+        }]
+      : []),
+  ];
+  // The head agent's latest word, for the floating composer.
+  const lastAssistant = [...chat].reverse().find((item) => item.kind === "assistant");
+  const lastReply = lastAssistant && lastAssistant.kind === "assistant" ? firstLine(lastAssistant.text) : null;
+  const inboxNeeds = inbox.filter((item) => item.kind !== "held").length;
+  const running: InboxRunning[] = Object.values(workers)
+    .filter((w) => w.status === "running" || w.status === "preparing")
+    .map((w) => ({ id: w.id, role: w.role, doing: w.currentTool ?? "", task: w.task }));
+
+  function workerItems(worker: Worker): InboxItem[] {
+      const meta = [worker.role, worker.provider, worker.branch].filter(Boolean).join(" · ");
       if (worker.status === "awaiting_approval") {
         return [{
           key: `approve-${worker.id}`,
@@ -1242,80 +1331,7 @@ export default function App() {
         return [reviewItem(worker, meta)];
       }
       return [];
-    }),
-    ...Object.entries(findingsBy)
-      .filter(([root]) => inScope(root))
-      .flatMap(([root, found]) => found.map((finding) => ({ root, finding })))
-      .filter(({ finding }) => finding.state.state === "waiting")
-      .map(({ root, finding }): InboxItem => {
-        const toHead = finding.action.type === "head";
-        const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule", agent: "Watcher" }[finding.source];
-        return {
-          key: `watch-${finding.id}`,
-          kind: "watch",
-          category: toHead && (finding.source === "schedule" || finding.source === "agent") ? "general" : "build",
-          // Red CI, then what a watcher read (an email waiting on you), issues, reviews, schedules.
-          rank: { ci: 0, agent: 1, issue: 2, review: 3, schedule: 4 }[finding.source],
-          title: finding.title,
-          sub: `${everything && root !== homeRoot ? `${nameOf(root)} · ` : ""}${source} · ${finding.summary}`,
-          meta: finding.url ?? undefined,
-          evidence: [
-            {
-              label: "Goes to",
-              value: toHead ? "the head agent, as a message" : `a worker (${(finding.action.type === "delegate" && finding.action.role) || "the default role"})`,
-              tone: "info" as const,
-            },
-          ],
-          body: finding.detail || undefined,
-          actions: [
-            {
-              label: toHead ? "Send to the head agent" : finding.source === "ci" ? "Start a fix" : "Start",
-              primary: true,
-              run: () => void watchAct("watch_start", finding.id, root),
-            },
-            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
-            { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id, root) },
-          ],
-        };
-      }),
-    ...Object.entries(planBy)
-      .filter(([root, draft]) => inScope(root) && draft?.status === "draft")
-      .map(([root, draft]): InboxItem => ({
-        key: `plan-${draft!.id}`,
-        kind: "plan",
-        category: "build",
-        title: draft!.title,
-        sub: `${everything && root !== homeRoot ? `${nameOf(root)} · ` : ""}A plan of ${draft!.steps.length} step${draft!.steps.length === 1 ? "" : "s"}, ready to run or edit`,
-        evidence: [],
-        actions: [
-          {
-            label: "Open the plan",
-            primary: true,
-            // The board shows the plan of the project in view, so go there first.
-            run: () => {
-              setView("session");
-              if (root === scope) setActivePane("plan");
-              else void focusProject(root).then(() => setActivePane("plan"));
-            },
-          },
-        ],
-      })),
-    ...(night && night.status !== "running" && !night.proposed_as && night.experiments.some((e) => e.kept)
-      ? [{
-          key: `night-${night.id}`,
-          kind: "night" as const,
-          category: "build" as const,
-          title: "The night shift's report is ready",
-          sub: `${night.experiments.filter((e) => e.kept).length} of ${night.experiments.length} kept`,
-          evidence: [],
-          actions: [{ label: "Open the report", primary: true, run: toPane("night") }],
-        }]
-      : []),
-  ];
-  const inboxNeeds = inbox.filter((item) => item.kind !== "held").length;
-  const running: InboxRunning[] = Object.values(workers)
-    .filter((w) => w.status === "running" || w.status === "preparing")
-    .map((w) => ({ id: w.id, role: w.role, doing: w.currentTool ?? "" }));
+  }
 
   function reviewItem(worker: Worker, meta: string): InboxItem {
     const diff = worker.diff;
@@ -1464,32 +1480,35 @@ export default function App() {
           double-clicked to zoom). Only elements marked themselves start a drag; the
           buttons in it stay buttons. */}
       <header className="titlebar" data-tauri-drag-region>
-        <span className="title" data-tauri-drag-region title={session.project_root}>
-          <MeridianMark size={16} />
-          <span className="titlebar-project">{everything ? "Everything" : nameOf(session.project_root)}</span>
-          {!everything && homeRoot && (
-            <button
-              className="scope-clear"
-              onClick={() => void focusProject(homeRoot)}
-              title="Back to everything: every project's work in one inbox"
-              aria-label="Show everything"
-            >
-              ×
-            </button>
-          )}
+        <span className="title brand" data-tauri-drag-region title={session.project_root}>
+          <MeridianMark size={17} />
+          <span className="titlebar-project">Meridian</span>
         </span>
         {/* The pane's tabs live in the title bar: one band across the top, not two. */}
         {view === "session" && (
         <nav className="pane-tabs" role="tablist" aria-label="Main pane">
           {!everything && (
-            <button
-              role="tab"
-              aria-selected={activePane === "project"}
-              className={activePane === "project" ? "active" : ""}
-              onClick={() => setActivePane("project")}
-            >
-              Project
-            </button>
+            <span className="project-tab">
+              <button
+                role="tab"
+                aria-selected={activePane === "project"}
+                className={activePane === "project" ? "active" : ""}
+                onClick={() => setActivePane("project")}
+                title={session.project_root}
+              >
+                {nameOf(session.project_root)}
+              </button>
+              {homeRoot && (
+                <button
+                  className="scope-clear"
+                  onClick={() => void focusProject(homeRoot)}
+                  title="Back to all work: every project's work in one inbox"
+                  aria-label="Show all work"
+                >
+                  ×
+                </button>
+              )}
+            </span>
           )}
           <button
             role="tab"
@@ -1502,19 +1521,19 @@ export default function App() {
           </button>
           <button
             role="tab"
-            aria-selected={activePane === "chat"}
-            className={activePane === "chat" ? "active" : ""}
-            onClick={() => setActivePane("chat")}
-          >
-            Chat
-          </button>
-          <button
-            role="tab"
             aria-selected={activePane === "flow"}
             className={activePane === "flow" ? "active" : ""}
             onClick={() => setActivePane("flow")}
           >
             Flow
+          </button>
+          <button
+            role="tab"
+            aria-selected={activePane === "chat"}
+            className={activePane === "chat" ? "active" : ""}
+            onClick={() => setActivePane("chat")}
+          >
+            Chat
           </button>
           <MoreTabs
             active={activePane === "plan" || activePane === "preview" || activePane === "night" || activePane === "plugin"}
@@ -1720,12 +1739,7 @@ export default function App() {
             )}
             {activePane === "inbox" && (
               <div className="tab-panel inbox-panel" role="tabpanel">
-                <Inbox
-                  items={inbox}
-                  running={running}
-                  onAsk={(text) => void send(text)}
-                  onOpenChat={() => setActivePane("chat")}
-                />
+                <Inbox items={inbox} running={running} onSelectWorker={setSelectedWorker} />
               </div>
             )}
             {activePane === "project" && currentProject && (
@@ -1750,6 +1764,9 @@ export default function App() {
                 <FlowView
                   workers={workerList}
                   flows={everything ? flows : flows.filter((flow) => flow.project === scope)}
+                  items={inbox}
+                  projects={projects}
+                  homeRoot={homeRoot}
                   headBusy={busy}
                   headModel={headModel}
                   plan={plan}
@@ -1855,6 +1872,15 @@ export default function App() {
               />
             </div>
           </div>
+          {view === "session" && (activePane === "inbox" || activePane === "flow") && (
+            <FloatComposer
+              lastReply={lastReply}
+              busy={busy}
+              onSend={(text) => void send(text)}
+              onOpenChat={() => setActivePane("chat")}
+              mic={micButton}
+            />
+          )}
         </main>
         <WorkerRail
           workers={workerList}

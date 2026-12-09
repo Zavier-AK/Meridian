@@ -338,12 +338,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
       </div>
 
       <div className="settings-section">
-        <h3>Theme</h3>
-        <p className="muted">
-          Three colours: the base everything is tinted from, the accent for buttons, selection and
-          links, and a second accent for pull requests, the glow behind the window and the gradients.
-        </p>
-        <div className="theme-presets" role="radiogroup" aria-label="Ready-made themes">
+        <h3>Palette</h3>
+        <p className="muted">Graphite is dark with a coral accent; Paper is light with a rust accent. The ASCII background follows either.</p>
+        <div className="palette-choices" role="radiogroup" aria-label="Palette">
           {PRESETS.map((preset) => {
             const chosen =
               settings.base === preset.base && settings.accent === preset.accent && settings.accent_2 === preset.accent_2;
@@ -352,60 +349,71 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
               accent: preset.accent ?? THEME_DEFAULTS.accent,
               accent_2: preset.accent_2 ?? THEME_DEFAULTS.accent_2,
             };
+            const ink = isLightColour(shown.base) ? "#1c1b19" : "#eeeeec";
             return (
               <button
                 key={preset.name}
                 role="radio"
                 aria-checked={chosen}
-                className={`theme-preset ${chosen ? "chosen" : ""}`}
-                style={{ background: shown.base }}
+                className={`palette-choice ${chosen ? "chosen" : ""}`}
+                style={{ background: shown.base, color: ink }}
                 onClick={() => update({ base: preset.base, accent: preset.accent, accent_2: preset.accent_2 })}
               >
-                <span
-                  className="theme-preset-mark"
-                  style={{ background: `linear-gradient(135deg, ${shown.accent}, ${shown.accent_2})` }}
-                />
-                <span className="theme-preset-name" style={{ color: isLightColour(shown.base) ? "#141218" : "#f4f1f5" }}>
-                  {preset.name}
+                {/* A thumbnail of the window: a card, a running line, the floating composer. */}
+                <span className="palette-thumb" aria-hidden="true">
+                  <span className="palette-thumb-card" style={{ background: `color-mix(in srgb, ${ink} 6%, transparent)` }}>
+                    <span style={{ background: `color-mix(in srgb, ${ink} 70%, transparent)`, width: "60%" }} />
+                    <span style={{ background: `color-mix(in srgb, ${ink} 30%, transparent)`, width: "40%" }} />
+                    <span className="palette-thumb-pill" style={{ background: shown.accent }} />
+                  </span>
+                  <span className="palette-thumb-bar" style={{ background: shown.accent, width: "55%" }} />
+                  <span className="palette-thumb-composer" style={{ background: isLightColour(shown.base) ? "#fff" : "rgba(0,0,0,0.5)" }}>
+                    <span className="palette-thumb-send" style={{ background: shown.accent }} />
+                  </span>
                 </span>
+                <span className="palette-name">{preset.name}</span>
+                <span className="palette-about">{preset.about}</span>
               </button>
             );
           })}
         </div>
-        <div className="theme-colours">
-          {(
-            [
-              ["base", "Base"],
-              ["accent", "Accent"],
-              ["accent_2", "Second accent"],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="theme-colour">
-              <input
-                type="color"
-                value={settings[key] ?? THEME_DEFAULTS[key]}
-                onChange={(event) => update({ [key]: event.target.value } as Partial<AppSettings>)}
-                aria-label={label}
-              />
-              <span>
-                <span className="theme-colour-name">{label}</span>
-                <span className="mono muted">{settings[key] ?? "theme"}</span>
-              </span>
-              {settings[key] && (
-                <button
-                  className="ghost theme-colour-reset"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    update({ [key]: null } as Partial<AppSettings>);
-                  }}
-                  title="Back to the theme's own"
-                >
-                  Reset
-                </button>
-              )}
-            </label>
-          ))}
-        </div>
+        <details className="theme-custom">
+          <summary>Custom colours</summary>
+          <div className="theme-colours">
+            {(
+              [
+                ["base", "Base"],
+                ["accent", "Accent"],
+                ["accent_2", "Second accent"],
+              ] as const
+            ).map(([key, label]) => (
+              <label key={key} className="theme-colour">
+                <input
+                  type="color"
+                  value={settings[key] ?? THEME_DEFAULTS[key]}
+                  onChange={(event) => update({ [key]: event.target.value } as Partial<AppSettings>)}
+                  aria-label={label}
+                />
+                <span>
+                  <span className="theme-colour-name">{label}</span>
+                  <span className="mono muted">{settings[key] ?? "palette"}</span>
+                </span>
+                {settings[key] && (
+                  <button
+                    className="ghost theme-colour-reset"
+                    onClick={(event) => {
+                      event.preventDefault();
+                      update({ [key]: null } as Partial<AppSettings>);
+                    }}
+                    title="Back to Graphite's own"
+                  >
+                    Reset
+                  </button>
+                )}
+              </label>
+            ))}
+          </div>
+        </details>
       </div>
 
       <BackgroundSection
@@ -522,8 +530,8 @@ function BackgroundSection({
                     event.target.checked
                       ? { accent: null, accent_2: null }
                       : {
-                          accent: cssColour("--accent") ?? "#ff9ebb",
-                          accent_2: cssColour("--accent-2") ?? "#b69cff",
+                          accent: cssColour("--accent") ?? THEME_DEFAULTS.accent,
+                          accent_2: cssColour("--accent-2") ?? THEME_DEFAULTS.accent_2,
                         },
                   )
                 }
