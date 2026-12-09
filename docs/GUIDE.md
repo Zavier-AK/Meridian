@@ -362,12 +362,13 @@ that, what is still wrong is yours to decide.
 
 ## Seeing the whole picture
 
-- **Flow tab.** A live map of the session: you, the head agent, each worker, and where
-  their work goes — your branch, or a pull request on GitHub. Edges show each worker's
-  state (working, finished, waiting for review, landed, failed); a plan's steps that feed
-  later ones are joined too. When something moves — a message, a task, a result, a merge,
-  a revision, a pull request — a dot travels the edge it moved along, and the **What
-  moved** log underneath says what it was. Click a worker to open its review.
+- **Flow tab.** A map of all the work: the head agent at the top, and each project an
+  island of its agents under it (the head agent's own work is *General*). Each node is an
+  agent with its role and task; live ones pulse along their line, and a plan's steps that
+  feed later ones are joined. Whatever waits on you is pinned **needs you** where it
+  happens: click the pin for a card with the same actions as the inbox (merge, start,
+  answer). Click any other node to open its worker. Drag to pan, ⌘-scroll or **− / +** to
+  zoom, and click the percentage to fit. **What moved** opens the step-by-step log.
 - **Changes panel.** The right-hand panel switches between **Workers** and **Changes**.
   It starts folded to a strip (which still counts what's running and waiting on you);
   **‹** opens it and **›**, which stays at the top as the panel scrolls, folds it again.
@@ -427,20 +428,15 @@ in, it tells you to run `gh auth login`.
 **Manrope**, and the Mac's own **System** font. Clicking one previews it across the whole
 app; Save keeps it. Voice can change it too ("set the font to IBM Plex").
 
-**Settings → Theme** is three colours:
+**Settings → Palette** switches between two palettes:
 
-- **Base**, the background that every surface, border and text colour is derived from.
-  A light base gets dark text.
-- **Accent**, for buttons, selection, links and focus.
-- **Second accent**, for pull requests, the glow behind the window, and the gradient on
-  primary buttons.
+- **Graphite** (the default): a near-black base with a coral accent.
+- **Paper**: a warm light base with a rust accent.
 
-Pick each with its colour picker, or start from a preset: **Sakura** (the default), **Ember**
-(black, orange and gold), **Tide**, **Moss**, **Volt** and **Graphite**. Colours preview
-as you pick them, and Save keeps them. Voice works too: "set the base to black", "set the
-second accent to yellow".
-
-![Meridian in the Ember theme: a black base with orange and gold accents](screenshots/theme-ember.png)
+Both are flat and quiet: surfaces float over the ASCII background without borders. Under
+**Custom colours** you can still set the three colours yourself (a base, an accent, and a
+second accent); a light base gets dark text. Colours preview as you pick them, and Save
+keeps them. Voice works too: "set the base to black".
 
 Meridian's mark, a round mind divided into rooms (one per agent), is drawn in the
 accent, so it follows the theme too. Only the app icon keeps fixed colours.

@@ -57,8 +57,8 @@ instead of API billing, and local models cost nothing.
 - **Show it, and see it.** Paste or drop a screenshot into the chat box: the head agent
   sees it and can hand it to a worker. Screenshots the agents take of what they build
   appear in the chat too.
-- **Make it yours.** Pick three colours (a base, an accent and a second accent) or
-  start from a preset, and a typeface. Behind it all runs a slow, moving ASCII
+- **Make it yours.** Two palettes, Graphite (dark, coral) and Paper (light, rust),
+  or your own three colours, and a typeface. Behind it all runs a slow, moving ASCII
   background in your accent colours: *Liquid*, *Tide*, *Current*, *Ripple*, *Leaves* or
   *Sakura*, with its strength, speed and grain up to you (or off). It's drawn off the
   page's thread, pauses while the window is hidden, and holds still with Reduce Motion.
