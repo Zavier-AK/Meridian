@@ -18,8 +18,28 @@ const MODEL: &str = "haiku";
 const MAX_TURNS: u32 = 12;
 const BRIEF: &str = "You are the side chat in Meridian, for quick questions about this project. \
 Answer briefly and concretely, and name files as path:line. You can read, search and list files, \
-nothing more: you can't change anything or start work. If a question is really a task (build, \
-fix, write, send), say so in one line and suggest handing it to the head agent.";
+and look up the person's GitHub repositories, pull requests and issues with the read-only `gh` \
+commands named below, nothing more: you can't change anything or start work. If a question is \
+really a task (build, fix, write, send), say so in one line and suggest handing it to the head \
+agent.";
+
+/// Said in the home space, where the folder is Meridian's own and not one of the person's
+/// projects, so "this repo" there answers nothing they asked about.
+const HOME_NOTE: &str = "\n\nWhere you are: Meridian's home space, a folder of its own that is \
+not one of the person's projects. Questions about \"my repos\" or \"the X repo\" are about their \
+GitHub repositories: look them up with `gh`, never answer from this folder's git history. To work \
+in one of their projects, they open its folder with “Open a project” in Meridian's sidebar.";
+
+/// The side chat's instructions for this folder: what it can do, what `gh` can see here,
+/// and whether this is the home space.
+async fn brief_for(project_root: &Path) -> String {
+    let mut brief = BRIEF.to_string();
+    brief.push_str(&harness_core::orchestrator::github_brief_for(project_root).await);
+    if harness_core::orchestrator::is_home(project_root) {
+        brief.push_str(HOME_NOTE);
+    }
+    brief
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,13 +81,21 @@ fn save(project_root: &Path, chat: &SideChat) -> Result<(), String> {
     std::fs::write(&path, text).map_err(|e| e.to_string())
 }
 
-fn role() -> Role {
+/// Read-only: files, and the same GitHub reads the head agent runs without asking. A
+/// `gh` command outside those is refused, since nobody is there to allow it.
+fn role(brief: String) -> Role {
+    let mut tools: Vec<String> = vec!["Read".into(), "Grep".into(), "Glob".into()];
+    tools.extend(
+        harness_core::orchestrator::HEAD_GITHUB_READS
+            .iter()
+            .map(|t| t.to_string()),
+    );
     Role {
         provider: Provider::Claude,
         model: Some(MODEL.into()),
         isolation: Isolation::Readonly,
-        tools: vec!["Read".into(), "Grep".into(), "Glob".into()],
-        brief: Some(BRIEF.into()),
+        tools,
+        brief: Some(brief),
         permission_mode: None,
         base_url: None,
         provider_opts: Default::default(),
@@ -104,7 +132,7 @@ pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<
     let spec = WorkerSpec {
         run_id: format!("side-{}", chat.messages.len()),
         role_name: "side chat".into(),
-        role: role(),
+        role: role(brief_for(&root).await),
         task: text,
         // Read-only by its tools, so it reads the project itself, not a worktree.
         cwd: root.clone(),
@@ -149,10 +177,29 @@ mod tests {
 
     #[test]
     fn the_role_can_only_read() {
-        let role = role();
-        assert_eq!(role.effective_tools(), vec!["Read", "Grep", "Glob"]);
+        let role = role(BRIEF.into());
+        let tools = role.effective_tools();
+        assert_eq!(&tools[..3], ["Read", "Grep", "Glob"]);
+        // Beyond files, only the GitHub reads: no bare Bash, nothing that edits.
+        for tool in &tools[3..] {
+            assert!(tool.starts_with("Bash(gh "), "{tool}");
+        }
+        assert!(tools.iter().any(|t| t == "Bash(gh repo list:*)"));
+        assert!(!tools.iter().any(|t| t == "Bash"));
         assert!(role.denied_tools().iter().any(|t| t == "Edit"));
         assert_eq!(role.model.as_deref(), Some(MODEL));
+    }
+
+    #[tokio::test]
+    async fn the_home_space_is_told_where_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!brief_for(dir.path()).await.contains("home space"));
+        let marker = dir.path().join(harness_core::orchestrator::HOME_MARKER);
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(&marker, "").unwrap();
+        let brief = brief_for(dir.path()).await;
+        assert!(brief.contains("home space"));
+        assert!(brief.contains("GitHub"));
     }
 
     #[test]

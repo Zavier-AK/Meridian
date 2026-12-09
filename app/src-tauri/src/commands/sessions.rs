@@ -69,7 +69,7 @@ pub(crate) async fn start_session(
 /// Open a project. Live, it starts its head agent and comes to the front. Otherwise it
 /// opens suspended, behind the one in front: its engine, workers and history are ready,
 /// with no agent process until it's focused. That's how projects come back at launch.
-async fn open_session(
+pub(crate) async fn open_session(
     app: &AppHandle,
     state: &AppState,
     project_root: String,
