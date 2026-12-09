@@ -2799,3 +2799,92 @@ async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
     let record = finished(&f, &id).await;
     assert_eq!(record.status, WorkerStatus::Cancelled);
 }
+
+/// A schedule starts its own work, once, and survives being asked again; one set to ask
+/// waits for a Start and then hands its message to the head agent.
+#[tokio::test]
+async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
+    use harness_core::watch::{FindingState, Mode, Schedule, Target, WatchConfig};
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+
+    // Pick a time zone where it's 06:00 now, so a 00:00 schedule is due.
+    let now = time::OffsetDateTime::now_utc();
+    let utc_mins = now.hour() as i32 * 60 + now.minute() as i32;
+    let mut offset = 360 - utc_mins;
+    if offset < -1080 {
+        offset += 1440;
+    }
+    if offset > 1080 {
+        offset -= 1440;
+    }
+    let config = WatchConfig {
+        ci: Mode::Off,
+        reviews: Mode::Off,
+        schedules: vec![
+            Schedule {
+                name: "Build it".into(),
+                at: "00:00".into(),
+                days: vec![],
+                to: Target::Build,
+                task: "WRITE:sched.txt:hi".into(),
+                mode: Mode::Auto,
+            },
+            Schedule {
+                name: "Write the update".into(),
+                at: "00:00".into(),
+                days: vec![],
+                to: Target::Head,
+                task: "Draft the weekly update".into(),
+                mode: Mode::Ask,
+            },
+        ],
+        ..WatchConfig::default()
+    };
+    f.harness.save_watch_config(&config).await.unwrap();
+
+    let deliveries = f.harness.watch_tick(offset, false).await.unwrap();
+    assert!(
+        deliveries.is_empty(),
+        "the head-agent one waits for a Start"
+    );
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 2);
+    let built = status
+        .findings
+        .iter()
+        .find(|x| x.title == "Build it")
+        .unwrap();
+    let FindingState::Started {
+        worker_id: Some(worker),
+    } = &built.state
+    else {
+        panic!("an auto schedule starts by itself: {:?}", built.state);
+    };
+    assert_eq!(finished(&f, worker).await.status, WorkerStatus::Done);
+
+    // Asked again the same day: nothing new.
+    f.harness.watch_tick(offset, true).await.unwrap();
+    assert_eq!(f.harness.watch_status().await.unwrap().findings.len(), 2);
+
+    let waiting = status
+        .findings
+        .iter()
+        .find(|x| x.title == "Write the update")
+        .unwrap();
+    assert_eq!(waiting.state, FindingState::Waiting);
+    let delivery = f
+        .harness
+        .start_finding(&waiting.id)
+        .await
+        .unwrap()
+        .expect("goes to the head agent");
+    assert!(delivery.text.contains("Draft the weekly update"));
+    assert!(
+        f.harness.start_finding(&waiting.id).await.is_err(),
+        "never started twice"
+    );
+}

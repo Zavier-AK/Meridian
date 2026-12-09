@@ -10,6 +10,7 @@ import { PRESETS, THEME_DEFAULTS, applyTheme, isLightColour } from "./appSetting
 import SignInPanel from "./SignInPanel";
 import OpenRouterSettings from "./OpenRouterSettings";
 import BuildModels from "./BuildModels";
+import WatchersPanel from "./WatchersPanel";
 import type { DetectedBackend, Role } from "./types";
 
 type Props = {
@@ -22,12 +23,14 @@ type Props = {
     backends: DetectedBackend[];
     onRolesChanged: (roles: Role[]) => void;
   } | null;
+  /** The space in front, home included, for its watchers. */
+  watch?: { root: string; name: string; home: boolean } | null;
 };
 
 /** Aliases the Claude CLI resolves itself, so they never go stale with a model release. */
 const MODELS = ["opus", "sonnet", "haiku"];
 
-export default function SettingsView({ onSaved, onClose, project }: Props) {
+export default function SettingsView({ onSaved, onClose, project, watch }: Props) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saved, setSaved] = useState<AppSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -155,6 +158,18 @@ export default function SettingsView({ onSaved, onClose, project }: Props) {
             land. The head agent picks the role for each task; changes apply to the next one.
           </p>
           <BuildModels projectRoot={project.root} backends={project.backends} onRolesChanged={project.onRolesChanged} />
+        </div>
+      )}
+
+      {watch && (
+        <div className="settings-section">
+          <h3>Watchers: {watch.name}</h3>
+          <p className="muted">
+            {watch.home
+              ? "General work: watchers that read your email (or anything else your tools reach) and bring you what matters, and schedules that send the head agent a task at a time you pick."
+              : "What Meridian keeps an eye on here, and what it may start without asking. \"Ask me\" puts what it finds in the inbox; \"Start by itself\" starts it, unless autonomy is set to Ask."}
+          </p>
+          <WatchersPanel key={watch.root} projectRoot={watch.root} home={watch.home} />
         </div>
       )}
 

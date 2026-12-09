@@ -14,4 +14,5 @@ pub(crate) mod projects;
 pub(crate) mod router;
 pub(crate) mod sessions;
 pub(crate) mod side_chat;
+pub(crate) mod watch;
 pub(crate) mod workers;

@@ -40,6 +40,7 @@ pub mod screenshot;
 pub mod store;
 pub mod verify;
 pub mod voice;
+pub mod watch;
 
 pub use detection::{
     ConfigurableRole, DetectedBackend, DetectedModel, FleetInspection, ModelOption, RoleModelPatch,

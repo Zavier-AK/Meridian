@@ -179,6 +179,10 @@ pub enum HarnessEvent {
     DelegationApproved {
         worker_id: String,
     },
+    /// A watcher found something, or what it found was started or dismissed.
+    WatchUpdated {
+        finding: crate::watch::Finding,
+    },
     /// A worker held back until its provider's usage window resets.
     WorkerHeld {
         worker_id: String,
@@ -429,6 +433,7 @@ impl HarnessEvent {
             | Self::VerificationCheck { worker_id, .. }
             | Self::VerificationFinished { worker_id, .. } => worker_id,
             Self::PlanUpdated { plan } => &plan.id,
+            Self::WatchUpdated { finding } => &finding.id,
             Self::PlanFinished { plan_id, .. } => plan_id,
             Self::NightUpdated { report } => &report.id,
             Self::NoteWritten { path, .. } => path,
