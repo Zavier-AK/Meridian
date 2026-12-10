@@ -114,6 +114,12 @@ export type SessionInfo = {
   home: boolean;
 };
 
+/** What came back at launch: the project that was in front, and any that would not open. */
+export type Reopened = {
+  active: string | null;
+  failed: { project_root: string; error: string }[];
+};
+
 export type DetectedModel = {
   id: string;
   capability: "chat" | "embedding";

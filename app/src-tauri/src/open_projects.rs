@@ -20,14 +20,16 @@ pub struct OpenProjects {
 }
 
 impl OpenProjects {
-    /// What to remember now: the earlier order kept for what's still open, anything newly
-    /// opened added at the end, anything closed dropped.
+    /// What to remember now: everything remembered before stays, in its order, and
+    /// anything newly open is added at the end.
+    ///
+    /// Nothing is dropped here just because it isn't open at this moment. At launch the
+    /// projects come back one at a time, and one may fail to open (a broken `roles.toml`,
+    /// a drive not mounted yet); a save in between used to forget every project not back
+    /// yet, so they never came back. A project leaves the list only when the person
+    /// closes it ([`Self::without`]) or its folder is gone ([`Self::existing`]).
     pub fn updated(self, open: &[String], active: Option<String>) -> Self {
-        let mut projects: Vec<String> = self
-            .projects
-            .into_iter()
-            .filter(|p| open.contains(p))
-            .collect();
+        let mut projects = self.projects;
         for p in open {
             if !projects.contains(p) {
                 projects.push(p.clone());
@@ -36,6 +38,39 @@ impl OpenProjects {
         let active = active.filter(|a| projects.contains(a));
         Self { projects, active }
     }
+
+    /// The person closed `project`: the next launch leaves it out.
+    pub fn without(mut self, project: &str) -> Self {
+        self.projects.retain(|p| p != project);
+        if self.active.as_deref() == Some(project) {
+            self.active = None;
+        }
+        self
+    }
+
+    /// Only the projects whose folders are still there.
+    pub fn existing(mut self) -> Self {
+        self.projects.retain(|p| Path::new(p).is_dir());
+        let projects = &self.projects;
+        self.active = self.active.filter(|a| projects.contains(a));
+        self
+    }
+}
+
+/// One change to the file at a time: a read, a change and a write, so two saves made at
+/// once (a focus and a project the head agent added) can't undo each other.
+pub fn edit(
+    path: &Path,
+    change: impl FnOnce(OpenProjects) -> OpenProjects,
+) -> Result<OpenProjects, String> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _held = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let before = load_from(path);
+    let after = change(before.clone());
+    if after != before {
+        save_to(path, &after)?;
+    }
+    Ok(after)
 }
 
 pub fn path() -> Option<PathBuf> {
@@ -69,15 +104,67 @@ mod tests {
     }
 
     #[test]
-    fn keeps_the_order_drops_what_closed_and_adds_what_opened() {
+    fn keeps_the_order_and_adds_what_opened() {
         let before = OpenProjects {
             projects: strings(&["/a", "/b", "/c"]),
             active: Some("/b".into()),
         };
-        // /b closed, /d opened; the map they come from has no order of its own.
-        let after = before.updated(&strings(&["/d", "/c", "/a"]), Some("/d".into()));
-        assert_eq!(after.projects, strings(&["/a", "/c", "/d"]));
+        // /d opened; the map they come from has no order of its own.
+        let after = before.updated(&strings(&["/d", "/c", "/a", "/b"]), Some("/d".into()));
+        assert_eq!(after.projects, strings(&["/a", "/b", "/c", "/d"]));
         assert_eq!(after.active.as_deref(), Some("/d"));
+    }
+
+    #[test]
+    fn a_save_while_projects_are_still_coming_back_forgets_none_of_them() {
+        // Launch: only /a is back so far (or /b and /c failed to open) when something
+        // saves. They must still be there for the next launch.
+        let before = OpenProjects {
+            projects: strings(&["/a", "/b", "/c"]),
+            active: Some("/c".into()),
+        };
+        let after = before.updated(&strings(&["/a"]), Some("/c".into()));
+        assert_eq!(after.projects, strings(&["/a", "/b", "/c"]));
+        assert_eq!(after.active.as_deref(), Some("/c"));
+    }
+
+    #[test]
+    fn closing_a_project_is_what_forgets_it() {
+        let before = OpenProjects {
+            projects: strings(&["/a", "/b"]),
+            active: Some("/b".into()),
+        };
+        let after = before.without("/b");
+        assert_eq!(after.projects, strings(&["/a"]));
+        assert_eq!(after.active, None);
+    }
+
+    #[test]
+    fn a_folder_that_is_gone_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = dir.path().display().to_string();
+        let gone = dir.path().join("gone").display().to_string();
+        let before = OpenProjects {
+            projects: vec![gone.clone(), here.clone()],
+            active: Some(gone),
+        };
+        let after = before.existing();
+        assert_eq!(after.projects, vec![here]);
+        assert_eq!(after.active, None);
+    }
+
+    #[test]
+    fn edits_go_through_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE);
+        edit(&path, |o| {
+            o.updated(&strings(&["/a", "/b"]), Some("/a".into()))
+        })
+        .unwrap();
+        edit(&path, |o| o.updated(&strings(&["/b"]), None)).unwrap();
+        assert_eq!(load_from(&path).projects, strings(&["/a", "/b"]));
+        edit(&path, |o| o.without("/a")).unwrap();
+        assert_eq!(load_from(&path).projects, strings(&["/b"]));
     }
 
     #[test]

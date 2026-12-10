@@ -19,7 +19,7 @@ use harness_core::DetectedBackend;
 use serde::Serialize;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Serialize)]
 pub struct SessionInfo {
@@ -247,7 +247,9 @@ pub(crate) async fn open_session(
     Ok(info)
 }
 
-/// Keep which projects are open, and which is in front, for the next launch.
+/// Keep which projects are open, and which is in front, for the next launch. Projects
+/// remembered from before stay remembered even if they aren't open yet; only closing one
+/// ([`forget_open_project`]) takes it off the list.
 pub(crate) async fn remember_open_projects(state: &AppState) {
     let Some(path) = open_projects::path() else {
         return;
@@ -261,36 +263,81 @@ pub(crate) async fn remember_open_projects(state: &AppState) {
         .map(|(key, _)| key.clone())
         .collect();
     let active = state.active.lock().await.clone();
-    let remembered = open_projects::load_from(&path).updated(&open, active);
-    if let Err(error) = open_projects::save_to(&path, &remembered) {
+    if let Err(error) = open_projects::edit(&path, |before| before.updated(&open, active)) {
         tracing::warn!("could not remember the open projects: {error}");
     }
+}
+
+/// The person closed `key`: the next launch doesn't bring it back.
+async fn forget_open_project(state: &AppState, key: &str) {
+    let Some(path) = open_projects::path() else {
+        return;
+    };
+    let result = open_projects::edit(&path, |before| before.without(key));
+    if let Err(error) = result {
+        tracing::warn!("could not remember the open projects: {error}");
+    }
+    remember_open_projects(state).await;
+}
+
+/// What came back at launch, for the window.
+#[derive(Serialize)]
+pub struct Reopened {
+    /// The project that was in front last time, if it was one and it opened.
+    active: Option<String>,
+    /// Projects that are still remembered but would not open this time, with why. They
+    /// are tried again at the next launch.
+    failed: Vec<ReopenFailure>,
+}
+
+#[derive(Serialize)]
+pub struct ReopenFailure {
+    project_root: String,
+    error: String,
 }
 
 /// Put back the projects that were open last time, suspended, and say which was in front
 /// (if it was a project and it opened), for the window to bring forward.
 ///
-/// A project whose folder is gone, or that won't open, is skipped rather than failing the
-/// launch; it's forgotten the next time the list is saved.
+/// Each joins the sidebar as it opens, rather than all at once at the end. A project
+/// whose folder is gone is forgotten; one that won't open is reported and kept, so a
+/// passing problem (a drive not mounted yet, a `roles.toml` mid-edit) doesn't lose it.
 #[tauri::command]
 pub(crate) async fn reopen_projects(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<Option<String>, String> {
+) -> Result<Reopened, String> {
     let Some(path) = open_projects::path() else {
-        return Ok(None);
+        return Ok(Reopened {
+            active: None,
+            failed: Vec::new(),
+        });
     };
-    let remembered = open_projects::load_from(&path);
+    let remembered = open_projects::edit(&path, open_projects::OpenProjects::existing)
+        .unwrap_or_else(|error| {
+            tracing::warn!("could not tidy the open projects: {error}");
+            open_projects::load_from(&path).existing()
+        });
+    let mut failed = Vec::new();
     for root in &remembered.projects {
-        if !PathBuf::from(root).is_dir() {
-            continue;
-        }
-        if let Err(error) = open_session(&app, &state, root.clone(), None, None, false).await {
-            tracing::warn!("could not reopen {root}: {error}");
+        match open_session(&app, &state, root.clone(), None, None, false).await {
+            Ok(_) => {
+                let _ = app.emit("harness://changed", "projects");
+            }
+            Err(error) => {
+                tracing::warn!("could not reopen {root}: {error}");
+                failed.push(ReopenFailure {
+                    project_root: root.clone(),
+                    error,
+                });
+            }
         }
     }
     let projects = state.projects.lock().await;
-    Ok(remembered.active.filter(|key| projects.contains_key(key)))
+    Ok(Reopened {
+        active: remembered.active.filter(|key| projects.contains_key(key)),
+        failed,
+    })
 }
 
 /// A `SessionInfo` for a project that is already open.
@@ -617,7 +664,7 @@ pub(crate) async fn close_project(
 ) -> Result<(), String> {
     let key = key_for(&state, project).await?;
     shut_project(&state, &key).await?;
-    remember_open_projects(&state).await;
+    forget_open_project(&state, &key).await;
     Ok(())
 }
 
