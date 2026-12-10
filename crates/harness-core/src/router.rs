@@ -146,6 +146,69 @@ const HIGH_RISK_WORDS: &[&str] = &[
     "password",
     "permissions",
 ];
+/// Words that mean the answer has to be looked up live: GitHub, CI, other projects, or
+/// how work is going. The side chat only reads this folder, so these go to the head
+/// agent, which can run `gh`, sees every project and knows what its workers are doing.
+/// Matched as whole words, so "pr" isn't found in "price".
+const LIVE_WORDS: &[&str] = &[
+    "github",
+    "repo",
+    "repos",
+    "repository",
+    "repositories",
+    "pr",
+    "prs",
+    "pull",
+    "issue",
+    "issues",
+    "ci",
+    "pipeline",
+    "checks",
+    "actions",
+    "status",
+    "progress",
+    "recent",
+    "recently",
+    "latest",
+    "merged",
+    "landed",
+    "branch",
+    "branches",
+    "commit",
+    "commits",
+    "deployed",
+    "worker",
+    "workers",
+    "inbox",
+    "watcher",
+    "watchers",
+    "today",
+    "yesterday",
+];
+/// The same, as phrases.
+const LIVE_PHRASES: &[&str] = &[
+    "pull request",
+    "going on",
+    "what happened",
+    "night shift",
+    "other project",
+    "this week",
+    "last week",
+    "up to date",
+    "on the web",
+    "look up",
+];
+
+fn has_word(text: &str, words: &[&str]) -> bool {
+    text.split(|c: char| !c.is_alphanumeric())
+        .any(|token| words.contains(&token))
+}
+
+/// Whether answering needs more than this folder's files.
+fn needs_live_look(text: &str) -> bool {
+    has_word(text, LIVE_WORDS) || contains_any(text, LIVE_PHRASES)
+}
+
 /// Asking for work, even when phrased as a question ("can you fix…").
 const WORK_VERBS: &[&str] = &[
     "fix",
@@ -256,6 +319,16 @@ pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
 
     let build = contains_any(&text, BUILD_WORDS) || file_like(&text) || text.contains("```");
     let general = contains_any(&text, GENERAL_WORDS);
+
+    // A look-up the side chat can't make (GitHub, CI, another project, how work is
+    // going) is the head agent's, unless it plainly asks for code to change.
+    if needs_live_look(&text) && !(asks_for_work && build) {
+        return Some(route(
+            Lane::General,
+            None,
+            "needs GitHub, another project or live status",
+        ));
+    }
     let question = text.len() < 240
         && !asks_for_work
         && (text.ends_with('?') || QUESTION_STARTS.iter().any(|s| text.starts_with(s)));
@@ -316,7 +389,7 @@ fn prompt(message: &str, roles: &[RoleBrief]) -> String {
         "You route messages in Meridian, an app where a head agent plans and delegates software work to workers.\n\
          Classify the message below. Answer with ONE line of JSON and nothing else:\n\
          {{\"lane\":\"question|general|build\",\"role\":\"<role name or null>\",\"risk\":\"low|medium|high\",\"reason\":\"<under 10 words>\"}}\n\n\
-         lane: question = a quick question that needs an answer, not work; general = writing, planning, email, marketing, research, web tasks; build = changing, testing or reviewing code.\n\
+         lane: question = a quick question answerable from this folder's files or general knowledge alone, not work; general = writing, planning, email, marketing, research, web tasks, and any question that needs GitHub (repos, pull requests, issues, CI), another project, the status or progress of work, or anything current; build = changing, testing or reviewing code.\n\
          role: for build only, the best role from this list, else null:\n{roles}\n\
          risk: high if it touches payments, auth, data deletion, migrations, secrets or production; medium for larger changes; else low.\n\n\
          Message:\n<<<\n{message}\n>>>"
@@ -467,6 +540,39 @@ mod tests {
     fn a_short_question_is_a_question() {
         let r = by_rules("Where is the merge gate's risk decided?", &roles()).unwrap();
         assert_eq!(r.lane, Lane::Question);
+    }
+
+    /// From real use: each went to the side chat, which can't see GitHub or other projects.
+    #[test]
+    fn look_ups_the_side_chat_cant_make_go_to_the_head_agent() {
+        for message in [
+            "can you check the meridian github repo, have there been any recent pr activity",
+            "whats the status on gitfor office project",
+            "In the GitforOFFICE project: whats going on with this project",
+            "any new issues?",
+            "did the CI pass on main?",
+            "what are the workers doing?",
+            "which PRs merged today?",
+        ] {
+            let r = by_rules(message, &roles()).unwrap();
+            assert_eq!(r.lane, Lane::General, "{message}");
+        }
+        // Still the side chat's: answerable from the files alone. "pr" is a word, not a
+        // substring, so "price" and "problem" don't count.
+        for message in [
+            "what does this regex do?",
+            "where is the price shown?",
+            "Where is the merge gate's risk decided?",
+        ] {
+            assert_eq!(
+                by_rules(message, &roles()).unwrap().lane,
+                Lane::Question,
+                "{message}"
+            );
+        }
+        // Asking for the code to change stays Build.
+        let r = by_rules("fix the failing CI tests in the parser", &roles()).unwrap();
+        assert_eq!(r.lane, Lane::Build);
     }
 
     #[test]

@@ -957,7 +957,10 @@ writing, planning, email, research) or **Build** (software work for the workers,
 suggested role and a risk level).
 
 1. **Plain rules go first.** They're instant and free, and they give the same answer
-   every time. A message that mentions code, files or tests is Build. One about email,
+   every time. A question that needs a live look-up (GitHub repos, pull requests, issues,
+   CI, another project, the status or progress of work, anything recent) goes to the head
+   agent as General, because only it can run `gh`, see every project and know what its
+   workers are doing. A message that mentions code, files or tests is Build. One about email,
    drafts or marketing is General. A short question that doesn't ask for work is a
    Question. Payments, auth, migrations, deletion, secrets and production make it high
    risk.
