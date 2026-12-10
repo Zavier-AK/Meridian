@@ -526,7 +526,11 @@ pub(crate) async fn new_conversation(
 }
 
 /// Shut the head agent down if it is up, and start it again on the same conversation.
-async fn relaunch_head(app: &AppHandle, key: &str, session: &mut Session) -> Result<(), String> {
+pub(crate) async fn relaunch_head(
+    app: &AppHandle,
+    key: &str,
+    session: &mut Session,
+) -> Result<(), String> {
     if let Head::Live(orchestrator) = std::mem::replace(&mut session.head, Head::Suspended) {
         if let Err(error) = orchestrator.shutdown().await {
             tracing::warn!("head agent did not shut down cleanly: {error:#}");

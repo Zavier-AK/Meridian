@@ -1033,6 +1033,15 @@ export default function App() {
     }
   }
 
+  async function proposeWorker(workerId: string) {
+    try {
+      // Its card moves to review through the `merge_requested` event.
+      await invoke("propose_merge", { workerId, project: projectOf(workerId) });
+    } catch (err) {
+      setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+    }
+  }
+
   async function resolveMerge(workerId: string, approve: boolean) {
     try {
       await invoke(approve ? "approve_merge" : "reject_merge", { workerId, project: projectOf(workerId) });
@@ -1042,7 +1051,7 @@ export default function App() {
       }
       setWorkers((prev) => {
         const next = { ...prev };
-        if (next[workerId]) next[workerId] = { ...next[workerId], branch: null };
+        if (next[workerId]) next[workerId] = { ...next[workerId], branch: null, discarded: !approve || next[workerId].discarded };
         return next;
       });
       setSelectedWorker(null);
@@ -1900,6 +1909,7 @@ export default function App() {
           selected={selectedWorker}
           onSelect={setSelectedWorker}
           onStopWorker={(id) => void stopWorker(id)}
+          onPropose={(id) => void proposeWorker(id)}
           onDecide={(id, approve, text) => void decide(id, approve, text)}
           collapsed={railCollapsed}
           mode={railMode}

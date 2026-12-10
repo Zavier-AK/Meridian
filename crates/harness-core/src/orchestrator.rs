@@ -186,8 +186,10 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          - Messages that begin \"[Automatic notice from Meridian\" come from the harness, \
          not the person: act on them, and report to the person what matters.\n\
          - Workers that edit files run in their own git worktree. Their changes are NOT on \
-         the user's branch. To land them, call `request_merge` — this only queues the diff \
-         for the user to approve. Never tell the user work has landed unless \
+         the user's branch. When a worker finishes having changed files, Meridian puts the \
+         change in front of the user for review by itself; you need not call \
+         `request_merge` (it is for a failed or stopped worker's partial change that is \
+         worth keeping, and only queues it). Never tell the user work has landed unless \
          `check_workers` says it did (they may let verified, low-risk changes land by \
          themselves); otherwise tell them it is waiting for their review.\n\
          - When a finished worker's checks fail or its result misses something, send it \
@@ -310,6 +312,96 @@ pub async fn github_brief_for(project_root: &Path) -> String {
     }
 }
 
+/// How much recap a fresh head agent is given, in characters (about 2.5k tokens).
+const RECAP_CHARS: usize = 10_000;
+/// How much of any one message the recap keeps.
+const RECAP_MESSAGE_CHARS: usize = 700;
+
+/// The latest exchanges of the head agent's chat, for a head agent that starts fresh
+/// instead of resuming a conversation grown too costly to carry. Only what was said:
+/// the person's messages and the head agent's replies, newest kept first, each clipped,
+/// since the conversation's last reset. `None` when there is nothing to recap.
+///
+/// Tool calls and their results are what made the old conversation large, and the head
+/// agent can look anything up again, so they are left out.
+pub fn recap(history: &[HarnessEvent]) -> Option<String> {
+    let since_reset = history
+        .iter()
+        .rposition(|e| matches!(e, HarnessEvent::ConversationReset { .. }))
+        .map_or(0, |i| i + 1);
+    // Consecutive replies are one turn; a tool call in between still splits nothing.
+    let mut turns: Vec<(&str, String)> = Vec::new();
+    for event in &history[since_reset..] {
+        let (who, text) = match event {
+            HarnessEvent::UserMessage { text, .. } => ("Person", text.as_str()),
+            HarnessEvent::AssistantText {
+                text,
+                partial: false,
+                ..
+            } => ("You", text.as_str()),
+            _ => continue,
+        };
+        let text = text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        match turns.last_mut() {
+            Some((last, joined)) if *last == who && who == "You" => {
+                joined.push('\n');
+                joined.push_str(text);
+            }
+            _ => turns.push((who, text.to_string())),
+        }
+    }
+    let clip = |text: &str| {
+        let text = text.trim();
+        if text.chars().count() > RECAP_MESSAGE_CHARS {
+            format!(
+                "{}…",
+                text.chars().take(RECAP_MESSAGE_CHARS).collect::<String>()
+            )
+        } else {
+            text.to_string()
+        }
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    for (who, text) in turns.iter().rev() {
+        let line = format!("{who}: {}", clip(text));
+        if used + line.len() > RECAP_CHARS && !kept.is_empty() {
+            break;
+        }
+        used += line.len();
+        kept.push(line);
+    }
+    if kept.is_empty() {
+        return None;
+    }
+    kept.reverse();
+    Some(format!(
+        "\n\nEarlier in this chat (Meridian started you afresh so each turn stays cheap; \
+         this is a recap of the latest exchanges, oldest first, with details trimmed). \
+         Workers, reviews, plans and notes are exactly as they were, and your tools still \
+         see them: look things up again rather than guessing, and carry on as the same \
+         assistant without mentioning the restart.\n{}",
+        kept.join("\n")
+    ))
+}
+
+/// The line that tells the head agent which projects are open now.
+fn projects_line(projects: &[String]) -> String {
+    if projects.is_empty() {
+        "\n\n[Meridian: no projects are open now. This replaces any list you were given.]"
+            .to_string()
+    } else {
+        format!(
+            "\n\n[Meridian: the person's open projects are now: {}. This replaces any list \
+             you were given.]",
+            projects.join(", ")
+        )
+    }
+}
+
 /// How a harness notice reads to the head agent: plainly from Meridian, not the person.
 pub fn notice_text(text: &str) -> String {
     format!("[Automatic notice from Meridian, not a message from the person] {text}")
@@ -324,6 +416,10 @@ pub struct Orchestrator {
     resumed_backend_session: bool,
     /// Notes already pointed out to this head agent, so none is repeated.
     recalled: std::collections::HashSet<String>,
+    /// The projects the head agent was last told of (home only). Projects reopen in the
+    /// background after the head agent has started, so its brief can be out of date
+    /// from the first message; a changed list rides along with the next one.
+    told_projects: Option<Vec<String>>,
 }
 
 impl Orchestrator {
@@ -391,12 +487,21 @@ impl Orchestrator {
             brief.push_str(&notes.head_context(project_root));
         }
         brief.push_str(&github_brief_for(project_root).await);
-        if is_home(project_root) {
+        let told_projects = if is_home(project_root) {
             let projects = match harness.directory().await {
                 Some(directory) => directory.names().await,
                 None => Vec::new(),
             };
             brief.push_str(&crate::directory::head_brief(&projects));
+            Some(projects)
+        } else {
+            None
+        };
+
+        // A conversation too large to carry is set aside for a fresh start with a recap.
+        let (resume_session_id, recap) = harness.head_start(resume_session_id).await;
+        if let Some(recap) = &recap {
+            brief.push_str(recap);
         }
 
         let run_id = format!("orchestrator-{}", harness.session_id());
@@ -424,6 +529,7 @@ impl Orchestrator {
                 project_root: project_root.to_path_buf(),
                 resumed_backend_session: resume_session_id.is_some(),
                 recalled: Default::default(),
+                told_projects,
             },
             events,
         ))
@@ -486,6 +592,7 @@ impl Orchestrator {
                 self.recalled.extend(hits.into_iter().map(|h| h.path));
             }
         }
+        message.push_str(&self.projects_update().await);
         if let Some(route) = route {
             message.push_str(&crate::router::hint(route));
         }
@@ -504,7 +611,28 @@ impl Orchestrator {
                 text: text.to_string(),
             })
             .await;
-        self.session.send(&notice_text(text)).await
+        let update = self.projects_update().await;
+        self.session
+            .send(&format!("{}{update}", notice_text(text)))
+            .await
+    }
+
+    /// A line for the next message when the projects have changed since the head agent
+    /// was last told: projects reopened after it started, or one was added or closed.
+    async fn projects_update(&mut self) -> String {
+        let Some(told) = &self.told_projects else {
+            return String::new();
+        };
+        let Some(directory) = self.harness.directory().await else {
+            return String::new();
+        };
+        let now = directory.names().await;
+        if &now == told {
+            return String::new();
+        }
+        let line = projects_line(&now);
+        self.told_projects = Some(now);
+        line
     }
 
     /// Stop the head agent's current turn. The conversation and the process survive,
@@ -693,6 +821,56 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_head_agent_gets_a_short_recap_of_the_chat_since_the_last_reset() {
+        let said = |text: &str| HarnessEvent::UserMessage {
+            run_id: "o".into(),
+            text: text.into(),
+            attachments: Vec::new(),
+        };
+        let replied = |text: &str| HarnessEvent::AssistantText {
+            run_id: "o".into(),
+            text: text.into(),
+            partial: false,
+        };
+        assert_eq!(recap(&[]), None);
+        let history = vec![
+            said("forgotten question"),
+            HarnessEvent::ConversationReset { run_id: "o".into() },
+            said("which projects do I have open?"),
+            replied("Let me check."),
+            HarnessEvent::ToolCall {
+                run_id: "o".into(),
+                tool_use_id: "t".into(),
+                name: "mcp__harness__list_projects".into(),
+                input: serde_json::json!({ "huge": "x".repeat(50_000) }),
+            },
+            replied("You have shop and site open."),
+            said(&"long ".repeat(1_000)),
+        ];
+        let text = recap(&history).unwrap();
+        assert!(!text.contains("forgotten"), "nothing from before the reset");
+        assert!(text.contains("Person: which projects do I have open?"));
+        assert!(text.contains("You: Let me check.\nYou have shop and site open."));
+        assert!(!text.contains("huge"), "tool calls are left out");
+        assert!(text.len() < RECAP_CHARS + 1_000);
+        assert!(text.contains('…'), "a long message is clipped");
+
+        // Only the newest exchanges fit; the oldest go first.
+        let many: Vec<HarnessEvent> = (0..200)
+            .map(|i| said(&format!("message {i} {}", "y".repeat(300))))
+            .collect();
+        let text = recap(&many).unwrap();
+        assert!(text.contains("message 199") && !text.contains("message 0 "));
+        assert!(text.len() < RECAP_CHARS + 1_000);
+    }
+
+    #[test]
+    fn the_projects_line_replaces_the_list_in_the_brief() {
+        assert!(projects_line(&["shop".into(), "site".into()]).contains("now: shop, site"));
+        assert!(projects_line(&[]).contains("no projects are open"));
+    }
+
+    #[test]
     fn the_brief_says_what_github_can_do_here() {
         use crate::publish::GhState;
         let ready = github_brief(GhState::Ready, Some("octo"));
@@ -742,7 +920,8 @@ mod tests {
     #[test]
     fn brief_tells_the_agent_that_merges_need_a_human() {
         let brief = orchestrator_brief(&fleet());
-        assert!(brief.contains("only queues the diff"));
+        assert!(brief.contains("in front of the user for review by itself"));
+        assert!(brief.contains("only queues it"));
         assert!(brief.contains("Never tell the user work has landed"));
     }
 

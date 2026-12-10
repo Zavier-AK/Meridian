@@ -323,10 +323,16 @@ impl ClaudeSession {
         tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             let mut sizer = super::claude_stream::PromptSizer::default();
+            let mut context = super::claude_stream::ContextTracker::default();
             while let Ok(Some(line)) = lines.next_line().await {
                 match parse_line(&pump_run_id, &line) {
                     Ok(parsed) => {
                         if let Some(size) = sizer.observe(&pump_run_id, &parsed) {
+                            let _ = tx.send(size);
+                        }
+                        // Before the turn's `RunFinished`, so whoever acts on the turn
+                        // ending already knows how big the conversation is.
+                        if let Some(size) = context.observe(&pump_run_id, &parsed) {
                             let _ = tx.send(size);
                         }
                         if let Some(ask) = parsed.permission {

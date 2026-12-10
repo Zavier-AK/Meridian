@@ -727,6 +727,15 @@ button.meter:hover .meter-label { color: var(--accent); }
 /* Leave room so the status label is not hidden under the stop control. */
 .worker-card-wrap:has(.worker-stop) .worker-head { padding-right: 52px; }
 .status.cancelled { color: var(--muted); }
+/* Under a finished card whose change isn't in review yet. */
+.worker-propose {
+  display: block; margin: 4px 0 0 auto;
+  padding: 3px 10px; font-size: 11px;
+  background: var(--accent-soft, transparent); color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
+  border-radius: 999px; cursor: pointer;
+}
+.worker-propose:hover { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 
 /* What a running worker is doing right now. */
 .worker-now {

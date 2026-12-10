@@ -195,7 +195,8 @@ impl Harness {
     }
 
     /// [`Harness::delegate`], under an id chosen beforehand — the one an approved
-    /// delegation was proposed with, so its card carries straight on.
+    /// delegation was proposed with, so its card carries straight on. Work for the head
+    /// agent or a plan: a clean finish is proposed for review by itself.
     pub(super) async fn run_delegation(
         self: &Arc<Self>,
         worker_id: String,
@@ -203,8 +204,11 @@ impl Harness {
         task: &str,
         context_files: Vec<String>,
     ) -> Result<WorkerRecord> {
-        self.run_delegation_on(worker_id, requested_role, task, context_files, None)
-            .await
+        let record = self
+            .run_delegation_on(worker_id, requested_role, task, context_files, None)
+            .await?;
+        self.propose_finished(&record).await;
+        Ok(record)
     }
 
     /// [`Harness::run_delegation`], with the worker's worktree branched from `base`
@@ -458,6 +462,19 @@ impl Harness {
         .await;
 
         Ok(record)
+    }
+
+    /// Put a worker's finished change in front of the person, as a native subagent's
+    /// is. Waiting for the head agent to call `request_merge` left work stranded whenever
+    /// it forgot, or named the wrong project. Proposing lands nothing; a failed or
+    /// stopped worker's partial change is left to be proposed on purpose.
+    pub async fn propose_finished(self: &Arc<Self>, record: &WorkerRecord) {
+        if record.branch.is_none() || record.diff.is_none() || record.status != WorkerStatus::Done {
+            return;
+        }
+        if let Err(err) = self.request_merge(&record.id).await {
+            tracing::warn!("could not propose {} for review: {err:#}", record.id);
+        }
     }
 
     /// Hold edit work while its provider's five-hour window is nearly spent, so the

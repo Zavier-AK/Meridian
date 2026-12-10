@@ -197,6 +197,8 @@ export type Worker = {
   held?: { reason: string; until: number } | null;
   /** Set once its merge landed, so it can be undone. */
   landed?: { commit: string; automatic: boolean } | null;
+  /** Set once the person discarded its change, so it isn't offered for review again. */
+  discarded?: boolean;
   /** How many times it was sent back for another pass. */
   revision?: number;
   /** Tokens its first request carried: what every request re-reads at least. */

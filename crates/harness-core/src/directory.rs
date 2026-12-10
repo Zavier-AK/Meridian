@@ -157,7 +157,10 @@ impl Directory {
 /// What the one head agent is told about working across projects.
 pub fn head_brief(projects: &[String]) -> String {
     let list = if projects.is_empty() {
-        "The person has not added any projects yet; they add one with the + in the sidebar."
+        "No projects are open yet. Projects the person had open reopen in the background \
+         just after you start, and a line with a later message lists them once they are \
+         back; if the person asks before then, call list_projects rather than saying they have none. They add a project \
+         with the + in the sidebar."
             .to_string()
     } else {
         format!("Their projects right now: {}.", projects.join(", "))
@@ -188,7 +191,7 @@ mod tests {
 
     #[test]
     fn the_brief_names_the_projects_or_says_there_are_none() {
-        assert!(head_brief(&[]).contains("not added any projects"));
+        assert!(head_brief(&[]).contains("list_projects rather than"));
         let brief = head_brief(&["shop".into(), "site".into()]);
         assert!(brief.contains("shop, site"));
         assert!(brief.contains("`project`"));

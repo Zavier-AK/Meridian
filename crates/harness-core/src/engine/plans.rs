@@ -370,14 +370,8 @@ impl Harness {
                 )
                 .await
             {
-                Ok(record) => {
-                    let changed = record.diff.as_ref().is_some_and(|d| d.files_changed > 0);
-                    if record.branch.is_some() && changed && !record.is_error {
-                        if let Err(err) = harness.request_merge(&worker_id).await {
-                            tracing::warn!("could not propose plan step {worker_id}: {err:#}");
-                        }
-                    }
-                }
+                // A finished step that changed something proposes itself (`run_worker`).
+                Ok(_) => {}
                 Err(err) => {
                     harness
                         .fail_before_start(&worker_id, &format!("{err:#}"))

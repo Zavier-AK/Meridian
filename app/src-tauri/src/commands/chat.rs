@@ -1,6 +1,6 @@
 //! Talking to the head agent: turns, images, permission answers and the chat's history.
 
-use crate::commands::sessions::{head_key, key_for};
+use crate::commands::sessions::{head_key, key_for, relaunch_head};
 use crate::{AppState, Head};
 use harness_core::agents::claude::PermissionDecision;
 use harness_core::event::HarnessEvent;
@@ -8,6 +8,7 @@ use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
 pub(crate) async fn send_turn(
+    app: AppHandle,
     state: State<'_, AppState>,
     text: String,
     images: Option<Vec<harness_core::attachments::ImageInput>>,
@@ -22,6 +23,20 @@ pub(crate) async fn send_turn(
         .get_mut(&key)
         .ok_or("no session for that project")?;
 
+    // A conversation grown too large to carry cheaply is set aside between turns, and the
+    // head agent starts afresh with a recap, before this message reaches it. Every request
+    // re-reads the whole conversation, so this is what keeps a short question cheap.
+    if session.is_live()
+        && session.harness.head_needs_fresh_start().await
+        && no_permission_waiting(&session.head)
+    {
+        if let Err(error) = session.harness.set_head_conversation_aside().await {
+            tracing::warn!("could not set the head agent's conversation aside: {error:#}");
+        } else if let Err(error) = relaunch_head(&app, &key, session).await {
+            tracing::warn!("could not start the head agent afresh: {error}");
+        }
+    }
+
     let Head::Live(orchestrator) = &mut session.head else {
         return Err(
             "the head agent is not running; use Reconnect in Settings › Claude sign-in".into(),
@@ -31,6 +46,14 @@ pub(crate) async fn send_turn(
         .send_routed(&text, images.as_deref().unwrap_or_default(), route.as_ref())
         .await
         .map_err(|e| format!("{e:#}"))
+}
+
+/// Nothing from the head agent is waiting on the person.
+fn no_permission_waiting(head: &Head) -> bool {
+    match head {
+        Head::Live(orchestrator) => orchestrator.pending_permissions().is_empty(),
+        Head::Suspended => true,
+    }
 }
 
 /// An image an agent took, or one the person attached, as a `data:` URL for the chat.

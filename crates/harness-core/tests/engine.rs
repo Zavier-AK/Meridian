@@ -2928,3 +2928,118 @@ async fn the_one_head_agent_reaches_a_project_by_name_and_its_work_stays_there()
     directory.remove(&shop_root).await;
     assert!(directory.names().await.is_empty());
 }
+
+/// From the Mac test run: finished work sat on its branch until the head agent remembered
+/// to propose it, and its first try failed for leaving the project out.
+#[tokio::test]
+async fn background_work_is_proposed_for_review_when_it_finishes() {
+    let mut f = fixture().await;
+    let id = f
+        .harness
+        .delegate_async("local_builder", "WRITE:auto.txt:a", vec![])
+        .await
+        .unwrap();
+    finished(&f, &id).await;
+    let mut proposed = false;
+    for _ in 0..200 {
+        if f.harness
+            .pending_merges()
+            .await
+            .iter()
+            .any(|(w, _)| w == &id)
+        {
+            proposed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(proposed, "waiting for review without anyone asking");
+
+    // Proposing it again is harmless, and it is put in front of the person once.
+    f.harness.request_merge(&id).await.unwrap();
+    let requests = drain(&mut f.events)
+        .into_iter()
+        .filter(|e| matches!(e, HarnessEvent::MergeRequested { worker_id, .. } if worker_id == &id))
+        .count();
+    assert_eq!(requests, 1);
+
+    // Thrown away, it can't be proposed again.
+    f.harness.reject_merge(&id).await.unwrap();
+    let err = f.harness.request_merge(&id).await.unwrap_err();
+    assert!(err.to_string().contains("discarded"), "{err}");
+}
+
+/// From the Mac test run: three short questions on a resumed 150k-token conversation
+/// cost about 1.6M tokens. Past the limit the head agent starts fresh, with a recap.
+#[tokio::test]
+async fn a_head_conversation_too_large_to_carry_starts_fresh_with_a_recap() {
+    let f = fixture().await;
+    let harness = &f.harness;
+    let run = "orchestrator-s1";
+    harness.register_orchestrator(run, None).await;
+    harness
+        .record_head_event(HarnessEvent::UserMessage {
+            run_id: run.into(),
+            text: "which projects do I have open?".into(),
+            attachments: vec![],
+        })
+        .await;
+    for event in [
+        HarnessEvent::SessionStarted {
+            run_id: run.into(),
+            backend_session_id: Some("backend-1".into()),
+            provider: None,
+            model: None,
+            tools: vec![],
+            mcp_servers: vec![],
+            mcp_failed: vec![],
+        },
+        HarnessEvent::AssistantText {
+            run_id: run.into(),
+            text: "You have shop open.".into(),
+            partial: false,
+        },
+        HarnessEvent::ContextSize {
+            run_id: run.into(),
+            tokens: 20_000,
+        },
+    ] {
+        harness.note_event(&event).await;
+    }
+    // Mid-turn, nothing is swapped out, whatever the size.
+    assert!(!harness.head_needs_fresh_start().await);
+    harness
+        .note_event(&HarnessEvent::RunFinished {
+            run_id: run.into(),
+            text: String::new(),
+            usage: Default::default(),
+            cost_usd: None,
+            is_error: false,
+        })
+        .await;
+
+    // Small: carried on as it is.
+    assert!(!harness.head_needs_fresh_start().await);
+    let resume = harness.resumable_backend_session().await.unwrap();
+    assert_eq!(resume.as_deref(), Some("backend-1"));
+    assert_eq!(
+        harness.head_start(resume).await,
+        (Some("backend-1".into()), None)
+    );
+
+    // Large: set aside, and the next start is fresh with what was said.
+    harness
+        .note_event(&HarnessEvent::ContextSize {
+            run_id: run.into(),
+            tokens: 150_000,
+        })
+        .await;
+    assert!(harness.head_needs_fresh_start().await);
+    let (resume, recap) = harness.head_start(Some("backend-1".into())).await;
+    assert_eq!(resume, None);
+    let recap = recap.expect("a recap");
+    assert!(recap.contains("which projects do I have open?"), "{recap}");
+    assert!(recap.contains("You have shop open."), "{recap}");
+    assert_eq!(harness.resumable_backend_session().await.unwrap(), None);
+    assert!(!harness.head_needs_fresh_start().await);
+}

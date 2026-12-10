@@ -377,6 +377,12 @@ pub enum HarnessEvent {
         run_id: String,
         tokens: u64,
     },
+    /// How much a long-lived conversation (the head agent's) carries at the end of a turn:
+    /// the size of the turn's last request. The next turn reads at least this much again.
+    ContextSize {
+        run_id: String,
+        tokens: u64,
+    },
     /// An agent wrote to the notes folder: what it learned, for the person to see.
     NoteWritten {
         path: String,
@@ -415,6 +421,7 @@ impl HarnessEvent {
             | Self::RunFinished { run_id, .. }
             | Self::Error { run_id, .. }
             | Self::PromptSize { run_id, .. }
+            | Self::ContextSize { run_id, .. }
             | Self::SignInProblem { run_id, .. } => run_id,
             Self::WorkerSpawned { worker_id, .. }
             | Self::WorkerStatusChanged { worker_id, .. }
