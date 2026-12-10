@@ -237,6 +237,7 @@ pub fn run() {
             commands::workers::decline_delegation,
             commands::workers::undo_merge,
             commands::workers::pending_merges,
+            commands::workers::propose_merge,
             commands::workers::approve_merge,
             commands::workers::reject_merge,
             commands::account::usage,

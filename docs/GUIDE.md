@@ -47,6 +47,14 @@ The floor is paid once per session, not once per message. This is why the head c
 cheap enough to leave running, and why `--resume` is the crash-recovery path here rather
 than the normal one.
 
+**A conversation that has grown large starts fresh.** Every request re-reads the whole
+conversation, so a long-running head chat gets steadily dearer: three short questions on a
+150k-token conversation cost about 1.6M tokens. Meridian notes how big the conversation is
+at the end of each turn. Past 60k tokens it is not carried on: before your next message (or
+at the next launch), the head agent starts afresh with a recap of the latest exchanges
+(about 2.5k tokens, the words only, no tool output). Your chat history is unchanged, and
+workers, reviews and notes are untouched.
+
 **`--bare` is never passed.** It skips OAuth and the keychain by design, so it requires an
 API key — exactly what this project exists to avoid. API-key environment variables are also
 stripped from every child process, because with `ANTHROPIC_API_KEY` set the CLI bills the
@@ -70,8 +78,11 @@ a first-class tool call:
 | `delegate_async` | Fan out; returns a worker id immediately, and the head agent is sent a notice when it finishes |
 | `check_workers` | A short status of workers still running and the latest finished |
 | `collect` | Read a finished worker's result and diff |
-| `request_merge` | **Propose** landing a branch — never lands it |
+| `request_merge` | **Propose** landing a branch — never lands it. A worker that finishes cleanly with changes is proposed by itself, so this is for a stopped or failed worker's partial change |
 | `revise` | Send a finished worker's change back to it, on the same branch, with what to fix (at most twice per change) |
+
+A worker whose change isn't waiting for review (it was stopped, or failed partway) has a
+**Propose for review** button under its card in the Workers panel.
 
 Nothing has to poll. When a worker started with `delegate_async` (or one you approved under
 *Ask*) finishes, Meridian sends the head agent a notice with how it went. The chat shows

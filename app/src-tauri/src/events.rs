@@ -157,12 +157,23 @@ fn worker_notice(
     is_error: bool,
 ) -> String {
     let outcome = if is_error { "failed" } else { "finished" };
-    let merge = match diff {
-        Some(d) if d.files_changed > 0 => format!(
-            " It changed {} file{} on its own branch; call `request_merge` to propose them, \
-             unless it is part of a plan, which proposes its own.",
+    let files = |d: &harness_core::event::DiffStat| {
+        format!(
+            "{} file{}",
             d.files_changed,
             if d.files_changed == 1 { "" } else { "s" }
+        )
+    };
+    let merge = match diff {
+        Some(d) if d.files_changed > 0 && !is_error => format!(
+            " It changed {} on its own branch, now waiting for the person's review (Meridian \
+             proposed it; no `request_merge` needed).",
+            files(d)
+        ),
+        Some(d) if d.files_changed > 0 => format!(
+            " It left {} changed on its own branch, not proposed; call `request_merge` only \
+             if that partial change is worth the person's review.",
+            files(d)
         ),
         _ => String::new(),
     };

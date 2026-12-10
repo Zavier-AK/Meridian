@@ -2,6 +2,12 @@
 
 use super::*;
 
+/// Past this many tokens, the head agent's conversation is not carried on: it starts
+/// fresh with a recap. Its floor (instructions, tools, the brief) is around 20k, so this
+/// leaves room for a good stretch of conversation while keeping every request well under
+/// what a long-resumed one costs.
+pub const HEAD_FRESH_START_TOKENS: u64 = 60_000;
+
 impl Harness {
     /// Register the head agent's run so [`Harness::note_event`] can attribute its usage.
     ///
@@ -40,6 +46,86 @@ impl Harness {
             .lock()
             .await
             .latest_orchestrator_backend_session(&key)
+    }
+
+    /// The project's key in the store: its canonical path.
+    fn project_key(&self) -> String {
+        let root = self.workspaces.project_root();
+        root.canonicalize()
+            .unwrap_or_else(|_| root.to_path_buf())
+            .display()
+            .to_string()
+    }
+
+    /// How the head agent should start: which conversation to resume, if any, and the
+    /// recap of earlier exchanges to brief it with when it starts fresh.
+    ///
+    /// A conversation past [`HEAD_FRESH_START_TOKENS`] is not resumed: every request in
+    /// it re-reads all of it, so three short questions on a 150k-token conversation cost
+    /// over a million and a half tokens. The head agent starts fresh instead, with a few
+    /// thousand tokens of recap from Meridian's own record of the chat. The chat the
+    /// person sees is unchanged; only what the model carries is.
+    pub async fn head_start(&self, resume: Option<String>) -> (Option<String>, Option<String>) {
+        let key = self.project_key();
+        let context = match *self.head_context.read().await {
+            Some(tokens) => Some(tokens),
+            None => self
+                .store
+                .lock()
+                .await
+                .latest_head_context(&key)
+                .ok()
+                .flatten(),
+        };
+        let resume = match resume {
+            Some(_) if context.is_some_and(|tokens| tokens > HEAD_FRESH_START_TOKENS) => {
+                tracing::info!(
+                    "head agent conversation is {} tokens; starting fresh with a recap",
+                    context.unwrap_or_default()
+                );
+                if let Err(err) = self.store.lock().await.forget_orchestrator_sessions(&key) {
+                    tracing::warn!("could not set the old conversation aside: {err:#}");
+                }
+                None
+            }
+            other => other,
+        };
+        self.head_busy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if resume.is_some() {
+            *self.head_context.write().await = context;
+            return (resume, None);
+        }
+        *self.head_context.write().await = None;
+        let history = self
+            .store
+            .lock()
+            .await
+            .project_history(&key, 400)
+            .unwrap_or_default();
+        (None, crate::orchestrator::recap(&history))
+    }
+
+    /// Whether the head agent's conversation has grown past what is worth carrying, and
+    /// it is between turns, so it can be started afresh before the next message.
+    pub async fn head_needs_fresh_start(&self) -> bool {
+        !self.head_busy.load(std::sync::atomic::Ordering::SeqCst)
+            && self
+                .head_context
+                .read()
+                .await
+                .is_some_and(|tokens| tokens > HEAD_FRESH_START_TOKENS)
+    }
+
+    /// Set the head agent's conversation aside so its next start is fresh (with a recap),
+    /// without starting the chat over: the person's history stays as it is.
+    pub async fn set_head_conversation_aside(&self) -> Result<()> {
+        self.store
+            .lock()
+            .await
+            .forget_orchestrator_sessions(&self.project_key())?;
+        *self.head_context.write().await = None;
+        Ok(())
     }
 
     /// Start the head agent's conversation over: the next head agent starts fresh rather
@@ -83,9 +169,22 @@ impl Harness {
             }
             | HarnessEvent::ToolCall { run_id, .. }
             | HarnessEvent::RunFinished { run_id, .. }
+            | HarnessEvent::ContextSize { run_id, .. }
             | HarnessEvent::Error { run_id, .. } => is_head(run_id),
             _ => false,
         };
+        match event {
+            HarnessEvent::ContextSize { run_id, tokens } if is_head(run_id) => {
+                *self.head_context.write().await = Some(*tokens);
+            }
+            HarnessEvent::RunFinished { run_id, .. } | HarnessEvent::HeadExited { run_id }
+                if is_head(run_id) =>
+            {
+                self.head_busy
+                    .store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+            _ => {}
+        }
         if persist {
             if let Err(err) = self
                 .store
@@ -432,6 +531,13 @@ impl Harness {
     }
 
     pub async fn record_head_event(&self, event: HarnessEvent) {
+        if matches!(
+            event,
+            HarnessEvent::UserMessage { .. } | HarnessEvent::HeadNotice { .. }
+        ) {
+            self.head_busy
+                .store(true, std::sync::atomic::Ordering::SeqCst);
+        }
         self.record(event).await;
     }
 

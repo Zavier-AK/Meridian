@@ -50,6 +50,29 @@ impl PromptSizer {
     }
 }
 
+/// Follows how big a long-lived conversation has grown: at the end of each turn, the size
+/// of that turn's last request (everything it read) as one [`HarnessEvent::ContextSize`].
+/// That is what the next turn starts by reading again, so it is the number that says
+/// whether the conversation has become too costly to carry on.
+#[derive(Debug, Default)]
+pub struct ContextTracker {
+    last_request: Option<u64>,
+}
+
+impl ContextTracker {
+    pub fn observe(&mut self, run_id: &str, parsed: &ParsedLine) -> Option<HarnessEvent> {
+        if let Some(tokens) = parsed.request_tokens {
+            self.last_request = Some(tokens);
+        }
+        parsed.result.as_ref()?;
+        let tokens = self.last_request.take()?;
+        Some(HarnessEvent::ContextSize {
+            run_id: run_id.to_string(),
+            tokens,
+        })
+    }
+}
+
 /// A permission request waiting for the person, as the CLI sent it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingPermission {
@@ -950,5 +973,29 @@ mod tests {
         )
         .unwrap();
         assert!(other.events.is_empty() && other.permission.is_none());
+    }
+
+    #[test]
+    fn the_context_size_is_the_last_request_of_the_turn() {
+        let own = |n: u64| {
+            format!(
+                r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"id":"m","content":[],"usage":{{"input_tokens":2,"cache_read_input_tokens":{n},"output_tokens":4}}}}}}"#
+            )
+        };
+        let result = r#"{"type":"result","subtype":"success","result":"ok","usage":{"input_tokens":1,"output_tokens":1}}"#;
+        let mut tracker = ContextTracker::default();
+        for line in [own(10_000), own(30_000)] {
+            assert!(tracker
+                .observe("o", &parse_line("o", &line).unwrap())
+                .is_none());
+        }
+        assert!(matches!(
+            tracker.observe("o", &parse_line("o", result).unwrap()),
+            Some(HarnessEvent::ContextSize { tokens: 30_002, .. })
+        ));
+        // A turn with no request of its own (stopped at once) says nothing.
+        assert!(tracker
+            .observe("o", &parse_line("o", result).unwrap())
+            .is_none());
     }
 }

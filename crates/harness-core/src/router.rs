@@ -184,6 +184,10 @@ const LIVE_WORDS: &[&str] = &[
     "watchers",
     "today",
     "yesterday",
+    // Meridian's own state: which projects there are, which are open. Only the head
+    // agent has the directory; the side chat sees one folder.
+    "projects",
+    "sidebar",
 ];
 /// The same, as phrases.
 const LIVE_PHRASES: &[&str] = &[
@@ -197,6 +201,17 @@ const LIVE_PHRASES: &[&str] = &[
     "up to date",
     "on the web",
     "look up",
+    "which project",
+    "what project",
+    "my project",
+    "a project",
+    "new project",
+    "have open",
+    "project open",
+    "are open",
+    "is open",
+    "opened",
+    "working on",
 ];
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -389,7 +404,7 @@ fn prompt(message: &str, roles: &[RoleBrief]) -> String {
         "You route messages in Meridian, an app where a head agent plans and delegates software work to workers.\n\
          Classify the message below. Answer with ONE line of JSON and nothing else:\n\
          {{\"lane\":\"question|general|build\",\"role\":\"<role name or null>\",\"risk\":\"low|medium|high\",\"reason\":\"<under 10 words>\"}}\n\n\
-         lane: question = a quick question answerable from this folder's files or general knowledge alone, not work; general = writing, planning, email, marketing, research, web tasks, and any question that needs GitHub (repos, pull requests, issues, CI), another project, the status or progress of work, or anything current; build = changing, testing or reviewing code.\n\
+         lane: question = a quick question answerable from this folder's files or general knowledge alone, not work; general = writing, planning, email, marketing, research, web tasks, and any question that needs GitHub (repos, pull requests, issues, CI), another project, Meridian's own state (which projects exist or are open, what is waiting for review), the status or progress of work, or anything current; build = changing, testing or reviewing code.\n\
          role: for build only, the best role from this list, else null:\n{roles}\n\
          risk: high if it touches payments, auth, data deletion, migrations, secrets or production; medium for larger changes; else low.\n\n\
          Message:\n<<<\n{message}\n>>>"
@@ -553,6 +568,10 @@ mod tests {
             "did the CI pass on main?",
             "what are the workers doing?",
             "which PRs merged today?",
+            "Which projects do I have open?",
+            "what projects are there?",
+            "is the smoke test project open?",
+            "what are you working on?",
         ] {
             let r = by_rules(message, &roles()).unwrap();
             assert_eq!(r.lane, Lane::General, "{message}");

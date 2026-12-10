@@ -7,6 +7,8 @@ type Props = {
   selected: string | null;
   onSelect: (id: string) => void;
   onStopWorker: (id: string) => void;
+  /** Put a finished worker's change in front of the person for review. */
+  onPropose: (id: string) => void;
   onDecide: (id: string, approve: boolean, text?: string) => void;
   collapsed: boolean;
   /** Which side of the panel is showing: the workers, or the changes they made. */
@@ -18,6 +20,20 @@ type Props = {
 
 /** Statuses a stop can still act on. */
 const STOPPABLE = new Set(["queued", "blocked", "preparing", "held", "running"]);
+
+/**
+ * A finished worker with a change on its branch that isn't waiting for review, landed or
+ * thrown away. Clean finishes propose themselves, so this is mostly stopped or failed work.
+ */
+export function canPropose(worker: Worker): boolean {
+  return (
+    (worker.status === "done" || worker.status === "failed" || worker.status === "cancelled") &&
+    (worker.diff?.files_changed ?? 0) > 0 &&
+    !worker.branch &&
+    !worker.landed &&
+    !worker.discarded
+  );
+}
 
 /** One line for the card: the tool and what it touched, or the last thing it said. */
 export function describeActivity(item: WorkerActivity): string {
@@ -43,6 +59,7 @@ export default function WorkerRail({
   selected,
   onSelect,
   onStopWorker,
+  onPropose,
   onDecide,
   collapsed,
   mode,
@@ -172,6 +189,15 @@ export default function WorkerRail({
               ))}
           </div>
         </button>
+        {canPropose(worker) && (
+          <button
+            className="worker-propose"
+            onClick={() => onPropose(worker.id)}
+            title="Put this change in your review inbox. Nothing lands until you approve it."
+          >
+            Propose for review
+          </button>
+        )}
         </div>
         ),
       )}

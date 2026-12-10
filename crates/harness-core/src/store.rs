@@ -298,6 +298,25 @@ impl Store {
         Ok(out)
     }
 
+    /// How big this project's head agent conversation was at the end of its latest turn,
+    /// as last recorded: what resuming it would start by reading again.
+    pub fn latest_head_context(&self, project_root: &str) -> Result<Option<u64>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT json_extract(events.payload, '$.tokens') FROM events \
+                 JOIN sessions ON sessions.id = events.session_id \
+                 WHERE sessions.project_root = ?1 \
+                   AND json_extract(events.payload, '$.type') = 'context_size' \
+                 ORDER BY events.id DESC LIMIT 1",
+                params![project_root],
+                |row| row.get::<_, Option<i64>>(0),
+            )
+            .optional()?
+            .flatten()
+            .map(|tokens| tokens.max(0) as u64))
+    }
+
     /// Forget which backend conversations this project's head agent could resume, so the
     /// next start is a fresh conversation, and a restart can't bring the old one back.
     pub fn forget_orchestrator_sessions(&self, project_root: &str) -> Result<()> {

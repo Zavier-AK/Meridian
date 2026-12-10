@@ -328,6 +328,29 @@ impl HarnessTools {
         }
     }
 
+    /// [`Self::target`] for a tool about one worker. With no `project`, a worker id home
+    /// doesn't know is looked for in every project: the id names the worker on its own,
+    /// and a merge request that failed for leaving the project out helped nobody.
+    async fn target_for_worker(
+        &self,
+        project: Option<&str>,
+        worker_id: &str,
+    ) -> Result<Arc<Harness>, String> {
+        let named = project.map(str::trim).is_some_and(|p| !p.is_empty());
+        let home = self.target(project).await?;
+        if named || home.worker(worker_id).await.is_some() {
+            return Ok(home);
+        }
+        if let Some(directory) = self.harness.directory().await {
+            for entry in directory.entries().await {
+                if entry.harness.worker(worker_id).await.is_some() {
+                    return Ok(entry.harness);
+                }
+            }
+        }
+        Ok(home)
+    }
+
     async fn open_project(
         &self,
         request: crate::directory::OpenRequest,
@@ -458,6 +481,7 @@ impl HarnessTools {
             .await
         {
             Ok(record) => {
+                harness.propose_finished(&record).await;
                 let mut summary = WorkerSummary::from(record);
                 summary.summary = clip(&summary.summary, RESULT_CHARS);
                 Json(summary)
@@ -549,7 +573,10 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<WorkerIdParams>,
     ) -> Json<serde_json::Value> {
-        let harness = match self.target(params.project.as_deref()).await {
+        let harness = match self
+            .target_for_worker(params.project.as_deref(), &params.worker_id)
+            .await
+        {
             Ok(harness) => harness,
             Err(error) => return Json(serde_json::json!({ "error": error })),
         };
@@ -715,7 +742,10 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<ReviseParams>,
     ) -> Json<serde_json::Value> {
-        let harness = match self.target(params.project.as_deref()).await {
+        let harness = match self
+            .target_for_worker(params.project.as_deref(), &params.worker_id)
+            .await
+        {
             Ok(harness) => harness,
             Err(error) => return Json(serde_json::json!({ "error": error })),
         };
@@ -743,14 +773,19 @@ impl HarnessTools {
     #[tool(
         name = "request_merge",
         description = "Propose landing a worker's changes. This does NOT merge: it queues \
-                       the diff for the human to review and approve in the app. Say so \
-                       when you report back — the work is not landed until they click."
+                       the diff for the human to review and approve in the app. A worker \
+                       that finishes with changes is proposed by itself, so this is for a \
+                       failed or stopped worker's partial change. The work is not landed \
+                       until the human approves it."
     )]
     async fn request_merge(
         &self,
         Parameters(params): Parameters<WorkerIdParams>,
     ) -> Json<serde_json::Value> {
-        let harness = match self.target(params.project.as_deref()).await {
+        let harness = match self
+            .target_for_worker(params.project.as_deref(), &params.worker_id)
+            .await
+        {
             Ok(harness) => harness,
             Err(error) => return Json(serde_json::json!({ "error": error })),
         };

@@ -6,6 +6,7 @@
 
 mod delegation;
 mod head;
+pub use head::HEAD_FRESH_START_TOKENS;
 mod landing;
 mod night_shift;
 mod plans;
@@ -118,6 +119,12 @@ pub struct Harness {
     /// The other projects, when this is the home folder's engine: the one head agent
     /// reaches them through it. `None` everywhere else.
     directory: RwLock<Option<crate::directory::Directory>>,
+    /// How big the head agent's conversation was at the end of its last turn, once known
+    /// (from this run, or the last one recorded). See [`HarnessEvent::ContextSize`].
+    head_context: RwLock<Option<u64>>,
+    /// Whether the head agent is on a turn: something was sent it and its turn hasn't
+    /// finished. Its conversation is never swapped out from under a turn.
+    head_busy: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +208,8 @@ impl Harness {
             revisions: RwLock::new(HashMap::new()),
             pull_requests: RwLock::new(HashMap::new()),
             directory: RwLock::new(None),
+            head_context: RwLock::new(None),
+            head_busy: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

@@ -19,6 +19,14 @@ impl Harness {
         if diff.files_changed == 0 {
             bail!("worker `{worker_id}` changed nothing");
         }
+        if self.discarded.read().await.contains(worker_id) {
+            bail!("worker `{worker_id}`'s change was discarded by the person");
+        }
+        // Already waiting for review (proposed on its own when it finished, say): asking
+        // again is not an error and must not put it in front of the person twice.
+        if self.pending_merges.read().await.get(worker_id) == Some(&branch) {
+            return Ok(diff);
+        }
 
         self.pending_merges
             .write()

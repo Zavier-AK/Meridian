@@ -254,6 +254,24 @@ pub(crate) async fn changes_overview(
     Ok(harness_for(&state, project).await?.changes_overview().await)
 }
 
+/// Put a finished worker's change in front of the person for review, from its card.
+/// Work that finished cleanly is proposed by itself; this is for the rest (a stopped or
+/// failed worker's partial change, or one from before Meridian proposed on its own).
+/// Proposing lands nothing.
+#[tauri::command]
+pub(crate) async fn propose_merge(
+    state: State<'_, AppState>,
+    worker_id: String,
+    project: Option<String>,
+) -> Result<(), String> {
+    let harness = harness_for(&state, project).await?;
+    harness
+        .request_merge(&worker_id)
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("{e:#}"))
+}
+
 /// Land a worker's branch. This is the only path that merges, and it exists only here —
 /// the model cannot reach it, by design.
 #[tauri::command]
