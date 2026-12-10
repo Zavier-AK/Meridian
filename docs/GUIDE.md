@@ -1067,8 +1067,11 @@ The first launch sets the folder up: git with a first commit, a README, and the 
 (questions, drafts, a small script) is done there.
 
 **Your projects come back.** Quit with projects in the sidebar and the next launch puts
-them back. One whose folder has gone is skipped. The list is kept in the app's data folder
-(`open-projects.json`).
+them back, each joining the sidebar as it opens, and the project you had in front comes
+to the front again. A project leaves the list only when you close it (×) or its folder is
+gone. One that won't open this time (a `roles.toml` mid-edit, a drive not mounted yet)
+gets a note in the chat and is tried again at the next launch. The list is kept in the
+app's data folder (`open-projects.json`).
 
 If home can't start (no `claude` on `PATH`, say), Meridian says why, with a button to try
 again.

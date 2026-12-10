@@ -54,6 +54,7 @@ import type {
   PluginCommandSpec,
   QuotaReport,
   RepoSummary,
+  Reopened,
   SessionInfo,
   UsageRow,
   Worker,
@@ -499,13 +500,24 @@ export default function App() {
   // first. The projects from last time come back beside it; none needs an agent of its
   // own, since the one head agent works in all of them.
   const opened = useRef(false);
+  /** Set below, once `focusProject` exists, so launch can bring the last project back. */
+  const relaunchFocus = useRef<((projectRoot: string) => Promise<void>) | null>(null);
   useEffect(() => {
     if (opened.current) return;
     opened.current = true;
     void (async () => {
       await openHome();
-      await invoke<string | null>("reopen_projects").catch(() => null);
+      const reopened = await invoke<Reopened>("reopen_projects").catch(() => null);
       await refreshProjects();
+      for (const { project_root, error } of reopened?.failed ?? []) {
+        const name = project_root.split("/").filter(Boolean).pop() ?? project_root;
+        setChat((prev) => [
+          ...prev,
+          { kind: "notice", tone: "error", text: `Could not reopen ${name}: ${error}. Meridian will try again next launch.` },
+        ]);
+      }
+      // Back to the project that was in front when the app was last closed.
+      if (reopened?.active) relaunchFocus.current?.(reopened.active);
     })();
   }, [openHome, refreshProjects]);
 
@@ -534,6 +546,7 @@ export default function App() {
     },
     [refreshProjects, session],
   );
+  relaunchFocus.current = focusProject;
 
   const closeProject = useCallback(
     async (projectRoot: string) => {
