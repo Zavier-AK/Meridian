@@ -7,3 +7,6 @@ dist
 *.db-shm
 app/src-tauri/target
 app/src-tauri/gen
+
+# Eval runs: per-run repositories are temporary, results are local.
+/evals/results

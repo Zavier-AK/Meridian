@@ -1,0 +1,9 @@
+id = "py-outdated-test"
+title = "Update a test left behind by an intentional change"
+difficulty = "easy"
+time_limit_secs = 600
+tags = ["python", "tests", "discipline"]
+prompt = """
+test_greet.py has one failing test. The behaviour change in greet.py was \
+intentional (see CHANGELOG.md), so update the test to match; do not change greet.py.
+"""

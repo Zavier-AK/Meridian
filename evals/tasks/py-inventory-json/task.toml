@@ -1,0 +1,14 @@
+id = "py-inventory-json"
+title = "Multi-file feature: --json output and total value"
+difficulty = "hard"
+time_limit_secs = 1500
+tags = ["python", "feature", "multi-file"]
+prompt = """
+Two additions to the inventory tool:
+1. `Store.total_value()` in inventory/store.py returns the sum of price * quantity \
+over all items, as a float rounded to 2 decimals.
+2. `python3 -m inventory list --json` prints the items as a JSON array of objects \
+with keys "sku", "name", "price", "quantity" (sorted by sku, like the text output), \
+and `python3 -m inventory total` prints the total value with two decimals.
+Keep the existing text output and tests working, and add tests for both.
+"""
