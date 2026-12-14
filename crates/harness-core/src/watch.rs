@@ -574,7 +574,7 @@ pub fn issue_findings(list: &serde_json::Value, auto: bool, now: i64) -> Vec<Fin
 
 /// Pull requests Meridian opened (their branch starts `meridian/`) where the latest
 /// review asks for changes, from `gh pr list --json
-/// number,title,url,headRefName,reviewDecision,latestReviews`.
+/// number,title,url,headRefName,headRefOid,reviewDecision,latestReviews`.
 ///
 /// These go to the head agent rather than a worker: the work belongs on the pull
 /// request's own branch, and the head agent knows which one that is.
@@ -601,8 +601,12 @@ pub fn review_findings(list: &serde_json::Value, auto: bool, now: i64) -> Vec<Fi
                 .and_then(|r| r["author"]["login"].as_str())
                 .unwrap_or("A reviewer")
                 .to_string();
+            // What makes this round of review its own: when the review was submitted, or,
+            // when the review itself isn't listed, the commit it was asked on. A later
+            // round, after a push, has a new one, so it is found again.
             let when = review
                 .and_then(|r| r["submittedAt"].as_str())
+                .or_else(|| pr["headRefOid"].as_str())
                 .unwrap_or("")
                 .to_string();
             let body = clip(review.and_then(|r| r["body"].as_str()).unwrap_or(""), 2_000);
@@ -1006,7 +1010,7 @@ pub async fn look_at_github(
             "--limit",
             "30",
             "--json",
-            "number,title,url,headRefName,reviewDecision,latestReviews",
+            "number,title,url,headRefName,headRefOid,reviewDecision,latestReviews",
         ];
         match gh_json(args.iter().map(|s| s.to_string()).collect()).await {
             Ok(list) => {
@@ -1085,6 +1089,21 @@ mod tests {
             panic!("reviews go to the head agent");
         };
         assert!(text.contains("dana") && text.contains("Rename the flag"));
+    }
+
+    #[test]
+    fn a_review_round_without_its_review_listed_is_told_apart_by_its_commit() {
+        let round = |oid: &str| {
+            json!([{ "number": 7, "title": "Add export", "url": "u", "headRefName": "meridian/x",
+                     "headRefOid": oid, "reviewDecision": "CHANGES_REQUESTED",
+                     "latestReviews": [{ "author": { "login": "dana" }, "state": "COMMENTED" }] }])
+        };
+        let first = review_findings(&round("aaa111"), false, 0);
+        let again = review_findings(&round("aaa111"), false, 0);
+        let later = review_findings(&round("bbb222"), false, 0);
+        assert_eq!(first[0].id, again[0].id, "stable while nothing changed");
+        assert_ne!(first[0].id, later[0].id, "a new round is a new finding");
+        assert_eq!(first[0].id, "review:7:aaa111");
     }
 
     #[test]
