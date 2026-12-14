@@ -362,11 +362,27 @@ impl WatchState {
         project_root.join(".harness").join("watch-state.json")
     }
 
+    /// What was kept, or a fresh start when there is nothing. A file that can't be read
+    /// is set aside as `watch-state.json.bad` rather than overwritten by the next save, so
+    /// what it held can still be looked at.
     pub fn load(project_root: &Path) -> Self {
-        std::fs::read_to_string(Self::path(project_root))
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+        let path = Self::path(project_root);
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Self::default();
+        };
+        match serde_json::from_str(&text) {
+            Ok(state) => state,
+            Err(err) => {
+                let aside = path.with_extension("json.bad");
+                tracing::warn!(
+                    "{} couldn't be read ({err}); set aside as {}",
+                    path.display(),
+                    aside.display()
+                );
+                let _ = std::fs::rename(&path, &aside);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, project_root: &Path) -> Result<()> {
@@ -1422,5 +1438,19 @@ mod tests {
         assert!(weekday("Monday").is_some());
         assert!(weekday("thurs").is_some());
         assert!(weekday("日曜日").is_none());
+    }
+
+    #[test]
+    fn unreadable_state_is_set_aside_not_silently_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = WatchState::path(dir.path());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ not json").unwrap();
+        let state = WatchState::load(dir.path());
+        assert_eq!(state, WatchState::default());
+        let aside = path.with_extension("json.bad");
+        assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ not json");
+        state.save(dir.path()).unwrap();
+        assert_eq!(WatchState::load(dir.path()), WatchState::default());
     }
 }
