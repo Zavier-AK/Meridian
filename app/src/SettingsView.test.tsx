@@ -69,6 +69,29 @@ describe("SettingsView", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
   });
 
+  it("never saves an emptied or out-of-range turn limit", async () => {
+    setup();
+    const turns = await screen.findByRole("spinbutton", { name: "Turn limit" });
+    fireEvent.change(turns, { target: { value: "" } });
+    expect(turns).toHaveValue(null);
+    // Nothing typed yet: the limit is still what was saved.
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    fireEvent.blur(turns);
+    expect(turns).toHaveValue(40);
+
+    fireEvent.change(turns, { target: { value: "0" } });
+    fireEvent.blur(turns);
+    expect(turns).toHaveValue(1);
+    fireEvent.change(turns, { target: { value: "5000" } });
+    fireEvent.blur(turns);
+    expect(turns).toHaveValue(1000);
+    fireEvent.change(turns, { target: { value: "12.6" } });
+    await act(async () => screen.getByRole("button", { name: "Save" }).click());
+    expect(invokeMock).toHaveBeenCalledWith("save_settings", {
+      settings: expect.objectContaining({ max_turns: 13 }),
+    });
+  });
+
   it("says why it couldn't load", async () => {
     onInvoke("get_settings", () => {
       throw "settings file is unreadable";

@@ -27,6 +27,11 @@ type Props = {
   watch?: { root: string; name: string; home: boolean } | null;
 };
 
+/** The head agent's turn limit, as the shell accepts it: a whole number from 1 to 1000. */
+export function clampTurns(turns: number): number {
+  return Math.min(1000, Math.max(1, Math.round(turns)));
+}
+
 /** Aliases the Claude CLI resolves itself, so they never go stale with a model release. */
 const MODELS = ["opus", "sonnet", "haiku"];
 
@@ -34,6 +39,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saved, setSaved] = useState<AppSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The turn limit as typed, while it is being typed: an emptied field stays empty rather
+  // than becoming 0, and the saved number is always a whole number in range.
+  const [turnsText, setTurnsText] = useState<string | null>(null);
 
   useEffect(() => {
     const load = () =>
@@ -153,8 +161,15 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
             type="number"
             min={1}
             max={1000}
-            value={settings.max_turns}
-            onChange={(event) => update({ max_turns: Number(event.target.value) })}
+            step={1}
+            value={turnsText ?? String(settings.max_turns)}
+            onChange={(event) => {
+              const text = event.target.value;
+              setTurnsText(text);
+              const turns = Number(text);
+              if (text.trim() !== "" && Number.isFinite(turns)) update({ max_turns: clampTurns(turns) });
+            }}
+            onBlur={() => setTurnsText(null)}
           />
         </label>
       </div>
