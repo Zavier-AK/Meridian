@@ -284,6 +284,10 @@ impl Harness {
 
     /// Put a started finding back to waiting: its message couldn't reach the head agent
     /// (suspended, say), so it shouldn't look done.
+    ///
+    /// Only a message for the head agent is put back. One handed to a worker has its work
+    /// under way, and back in the inbox it could be started a second time; one dismissed
+    /// was the person's decision, and must not reappear.
     pub async fn reopen_finding(&self, id: &str, why: &str) -> Result<()> {
         let _pass = self.watch_pass.lock().await;
         let root = self.watch_root();
@@ -291,6 +295,9 @@ impl Harness {
         let finding = state
             .get_mut(id)
             .with_context(|| format!("no finding `{id}`"))?;
+        if finding.state != (FindingState::Started { worker_id: None }) {
+            bail!("only a message that didn't reach the head agent goes back to waiting");
+        }
         finding.state = FindingState::Waiting;
         finding.summary = format!("{} · {why}", finding.summary);
         let finding = finding.clone();
