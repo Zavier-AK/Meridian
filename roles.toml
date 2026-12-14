@@ -95,6 +95,12 @@ commands = []
 #   hold_at_window_percent — workers that edit files on Claude or Codex wait
 #                          for the five-hour window to reset once it is this
 #                          many percent used (default 90; 0 never holds).
+#   shift_at_window_percent — before that, at this many percent (default 80),
+#                          a worker goes to its role's fallback_role instead
+#                          when that has clearly more room: a local model, or
+#                          another subscription at least 15 points lower.
+#                          Never to OpenRouter or another per-token API.
+#                          0 never moves work early.
 # ---------------------------------------------------------------------------
 
 [limits]

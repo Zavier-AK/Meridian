@@ -145,6 +145,8 @@ pub struct ChecksPatch {
     pub budget_tokens_5h: Option<u64>,
     #[serde(default = "crate::roles::default_hold_at_window_percent")]
     pub hold_at_window_percent: u8,
+    #[serde(default = "crate::roles::default_shift_at_window_percent")]
+    pub shift_at_window_percent: u8,
 }
 
 impl ChecksPatch {
@@ -159,6 +161,7 @@ impl ChecksPatch {
             worker_timeout_mins: registry.limits.worker_timeout_mins,
             budget_tokens_5h: registry.limits.budget_tokens_5h,
             hold_at_window_percent: registry.limits.hold_at_window_percent,
+            shift_at_window_percent: registry.limits.shift_at_window_percent,
         }
     }
 }
@@ -243,6 +246,18 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
             end,
             "hold_at_window_percent",
             &patch.hold_at_window_percent.to_string(),
+        )?;
+    }
+    let end = table_end(&lines, start);
+    if patch.shift_at_window_percent == crate::roles::default_shift_at_window_percent() {
+        remove_field(&mut lines, start, end, "shift_at_window_percent");
+    } else {
+        set_raw_field(
+            &mut lines,
+            start,
+            end,
+            "shift_at_window_percent",
+            &patch.shift_at_window_percent.to_string(),
         )?;
     }
 
@@ -610,6 +625,7 @@ provider_opts = { model_provider = "lmstudio" }
             worker_timeout_mins: 45,
             budget_tokens_5h: Some(2_000_000),
             hold_at_window_percent: 0,
+            shift_at_window_percent: 50,
         };
         let patched = apply_checks_patch(source, &patch).unwrap();
         assert!(patched.contains("# my fleet"), "{patched}");
@@ -621,6 +637,7 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.limits.worker_timeout_mins, 45);
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));
         assert_eq!(registry.limits.hold_at_window_percent, 0);
+        assert_eq!(registry.limits.shift_at_window_percent, 50);
         assert!(!patched.contains("old one"));
         // Back to the default leaves the line out again.
         let reset = apply_checks_patch(

@@ -149,6 +149,14 @@ pub enum HarnessEvent {
     },
     /// The person sent a finished worker's change back with comments; it is making
     /// another pass on the same branch. `WorkerFinished` follows as usual.
+    /// A worker was sent to its role's fallback because the role's subscription was
+    /// nearly spent and the fallback had more room. See `allowance`.
+    WorkerRouted {
+        worker_id: String,
+        from: String,
+        to: String,
+        reason: String,
+    },
     WorkerRevising {
         worker_id: String,
         /// 1 for the first pass after the original.
@@ -427,6 +435,7 @@ impl HarnessEvent {
             | Self::WorkerStatusChanged { worker_id, .. }
             | Self::WorkerFinished { worker_id, .. }
             | Self::WorkerRevising { worker_id, .. }
+            | Self::WorkerRouted { worker_id, .. }
             | Self::PullRequestOpened { worker_id, .. }
             | Self::MergeRequested { worker_id, .. }
             | Self::DelegationRequested { worker_id, .. }
