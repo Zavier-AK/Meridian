@@ -5,6 +5,9 @@ use super::*;
 use crate::watch::{self, Action, Finding, FindingState, WatchConfig, WatchState};
 use serde::Serialize;
 
+/// What a finding's summary gains when its message couldn't reach the head agent.
+const NOT_DELIVERED: &str = " · not delivered: ";
+
 /// What a pass, or a Start, needs the caller to do: a message for the head agent, which
 /// the engine doesn't own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -299,7 +302,12 @@ impl Harness {
             bail!("only a message that didn't reach the head agent goes back to waiting");
         }
         finding.state = FindingState::Waiting;
-        finding.summary = format!("{} · {why}", finding.summary);
+        // Said once, and replaced by the newest reason, however often it comes back.
+        let base = match finding.summary.find(NOT_DELIVERED) {
+            Some(at) => &finding.summary[..at],
+            None => &finding.summary,
+        };
+        finding.summary = format!("{base}{NOT_DELIVERED}{why}");
         let finding = finding.clone();
         state.save(&root)?;
         self.record(HarnessEvent::WatchUpdated { finding }).await;

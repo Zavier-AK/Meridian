@@ -3220,6 +3220,24 @@ async fn findings_can_be_reopened_and_dismissed_and_it_sticks() {
     assert_eq!(finding.state, FindingState::Waiting);
     assert!(finding.summary.contains("the head agent was asleep"));
 
+    // Tried again and refused again: the summary says why once, not once per try.
+    let first = finding.summary.clone();
+    f.harness.start_finding(&id).await.unwrap();
+    f.harness
+        .reopen_finding(&id, "the head agent was asleep")
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.summary, first);
+    f.harness.start_finding(&id).await.unwrap();
+    f.harness.reopen_finding(&id, "still asleep").await.unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert!(
+        finding.summary.ends_with("still asleep") && !finding.summary.contains("was asleep"),
+        "{}",
+        finding.summary
+    );
+
     f.harness.dismiss_finding(&id).await.unwrap();
     assert!(
         f.harness.start_finding(&id).await.is_err(),
