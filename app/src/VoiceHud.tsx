@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import type { AppSettings, Heard, QuotaReport, VoicePhase } from "./types";
 import { limitsLine, replyLine, speak, stopSpeaking } from "./voice";
 import { applyTheme } from "./appSettings";
@@ -49,7 +49,7 @@ export default function VoiceHud() {
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
     // Stays up while the browser works, showing its steps; × hides it.
     if (browsingRef.current) return;
-    hideTimer.current = window.setTimeout(() => void invoke("voice_hide_hud"), ms);
+    hideTimer.current = window.setTimeout(() => void invoke("voice_hide_hud").catch(() => {}), ms);
   }
   function keep() {
     if (hideTimer.current) window.clearTimeout(hideTimer.current);
@@ -62,7 +62,7 @@ export default function VoiceHud() {
     stopSpeaking();
     void invoke("voice_stop", { cancel: true }).catch(() => {});
     void invoke("voice_stop_browsing").catch(() => {});
-    void invoke("voice_hide_hud");
+    void invoke("voice_hide_hud").catch(() => {});
   }
 
   useEffect(() => {
@@ -71,12 +71,15 @@ export default function VoiceHud() {
       if (e.key === "Escape") stopAll();
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      if (hideTimer.current) window.clearTimeout(hideTimer.current);
+    };
   }, []);
 
   useEffect(() => {
     const offs = [
-      listen<{ phase: VoicePhase; message: string | null }>("voice://state", ({ payload }) => {
+      subscribe<{ phase: VoicePhase; message: string | null }>("voice://state", ({ payload }) => {
         phaseRef.current = payload.phase;
         setPhase(payload.phase);
         setMessage(payload.message);
@@ -99,31 +102,31 @@ export default function VoiceHud() {
           keep();
         }
       }),
-      listen<number>("voice://level", ({ payload }) => {
+      subscribe<number>("voice://level", ({ payload }) => {
         setLevels((prev) => [...prev.slice(1), Math.min(1, payload * 6)]);
       }),
-      listen<boolean>("voice://busy", ({ payload }) => {
+      subscribe<boolean>("voice://busy", ({ payload }) => {
         setBusy(payload);
         // A new request: the last one's steps are done with.
         if (payload) setSteps([]);
         else setWorking(null);
       }),
-      listen<{ handsfree: boolean }>("voice://mode", ({ payload }) => {
+      subscribe<{ handsfree: boolean }>("voice://mode", ({ payload }) => {
         handsfreeRef.current = payload.handsfree;
         setHandsfree(payload.handsfree);
       }),
-      listen<string>("voice://working", ({ payload }) => {
+      subscribe<string>("voice://working", ({ payload }) => {
         keep();
         // A new request: the last answer is done with.
         setHeard(null);
         setLine(null);
         setWorking(payload);
       }),
-      listen<string>("voice://step", ({ payload }) => {
+      subscribe<string>("voice://step", ({ payload }) => {
         keep();
         setSteps((prev) => [...prev, payload].slice(-5));
       }),
-      listen<{ task: string | null }>("voice://browsing", ({ payload }) => {
+      subscribe<{ task: string | null }>("voice://browsing", ({ payload }) => {
         browsingRef.current = payload.task;
         setBrowsing(payload.task);
         if (payload.task) {
@@ -131,7 +134,7 @@ export default function VoiceHud() {
           setSteps([]);
         }
       }),
-      listen<Heard>("voice://heard", async ({ payload }) => {
+      subscribe<Heard>("voice://heard", async ({ payload }) => {
         heardThisTurn.current = true;
         setHeard(payload);
         let text = replyLine(payload);
@@ -155,7 +158,7 @@ export default function VoiceHud() {
         }
       }),
     ];
-    return () => offs.forEach((off) => void off.then((f) => f()));
+    return () => offs.forEach((off) => off());
   }, []);
 
   // The window is as tall as the bar's content (up to a limit; then the text scrolls).
@@ -268,7 +271,7 @@ export default function VoiceHud() {
       {browsing && (
         <div className="hud-actions hud-browsing">
           <span className="muted">🌐 Working in the browser: {browsing}</span>
-          <button className="ghost" onClick={() => void invoke("voice_stop_browsing")}>
+          <button className="ghost" onClick={() => void invoke("voice_stop_browsing").catch(() => {})}>
             Stop
           </button>
         </div>
@@ -280,10 +283,10 @@ export default function VoiceHud() {
             {interpretation?.source === "agent" ? `${heard.pending.describe} — ` : ""}
             {listening ? "say yes, or" : "hold the key and say yes, or"}
           </span>
-          <button className="ghost" onClick={() => void invoke("voice_confirm", { yes: false })}>
+          <button className="ghost" onClick={() => void invoke("voice_confirm", { yes: false }).catch(() => {})}>
             Cancel
           </button>
-          <button className="primary" onClick={() => void invoke("voice_confirm", { yes: true })}>
+          <button className="primary" onClick={() => void invoke("voice_confirm", { yes: true }).catch(() => {})}>
             Yes
           </button>
         </div>

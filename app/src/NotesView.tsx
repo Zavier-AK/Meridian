@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { NoteInfo, NotesListing } from "./types";
@@ -48,16 +48,16 @@ export default function NotesView({ initialPath, onClose }: Props) {
 
   useEffect(() => {
     load();
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    const off = subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "notes") load();
     });
     // An agent's write lands while this is open.
-    const offEvents = listen<{ type: string }>("harness://event", ({ payload }) => {
+    const offEvents = subscribe<{ type: string }>("harness://event", ({ payload }) => {
       if (payload.type === "note_written") load();
     });
     return () => {
-      void off.then((f) => f());
-      void offEvents.then((f) => f());
+      off();
+      offEvents();
     };
   }, [load]);
 

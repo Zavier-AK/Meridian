@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { AppSettings, BackgroundSettings, VoiceSettings } from "./types";
 import { BACKGROUND_DEFAULTS, BACKGROUND_STYLES, applyBackground } from "./asciiEngine";
@@ -45,10 +45,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
         .catch((err) => setError(String(err)));
     void load();
     // Changed by voice while this is open: show what's saved now.
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    return subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "settings") void load();
     });
-    return () => void off.then((f) => f());
   }, []);
 
   // A font tried but not saved goes back when Settings closes.

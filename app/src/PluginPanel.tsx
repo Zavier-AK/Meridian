@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import type { PluginCommandOutput, ProjectHarnessEvent } from "./types";
 
 /** What a panel can read about the project. Kept small and plain: it's handed to code
@@ -87,11 +87,10 @@ export default function PluginPanel({ projectRoot, pluginKey, panelId, title, co
   }, [pluginKey]);
 
   useEffect(() => {
-    const off = listen<ProjectHarnessEvent>("harness://event", ({ payload }) => {
+    return subscribe<ProjectHarnessEvent>("harness://event", ({ payload }) => {
       if (payload.project !== projectRoot) return;
       frame.current?.contentWindow?.postMessage({ meridianEvent: payload }, "*");
     });
-    return () => void off.then((stop) => stop());
   }, [projectRoot]);
 
   if (error) {

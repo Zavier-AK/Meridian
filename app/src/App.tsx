@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe, useTauriEvent } from "./tauriEvents";
 import {
   reduceChat,
   reduceWorkers,
@@ -244,12 +244,9 @@ export default function App() {
     if (!still) setActivePane("inbox");
   }, [activePane, pluginTab, plugins]);
 
-  useEffect(() => {
-    const off = listen<string>("harness://changed", ({ payload }) => {
-      if (payload === "plugins") setPluginsKey((key) => key + 1);
-    });
-    return () => void off.then((stop) => stop());
-  }, []);
+  useTauriEvent<string>("harness://changed", (payload) => {
+    if (payload === "plugins") setPluginsKey((key) => key + 1);
+  });
 
   // Every project's plans, what its watchers found, and its workers, read as projects
   // open: the inbox gathers what waits on the person from all of them, not only the one
@@ -318,7 +315,7 @@ export default function App() {
       .then((status) => setVoiceOn(status.settings.enabled))
       .catch(() => setVoiceOn(false));
     const offs = [
-      listen<{ id: number; action: import("./types").VoiceAction }>("voice://run", async ({ payload }) => {
+      subscribe<{ id: number; action: import("./types").VoiceAction }>("voice://run", async ({ payload }) => {
         // Carried out through the same handlers as the buttons; the shell hears how it went.
         let message: string | null = null;
         let error: string | null = null;
@@ -331,7 +328,7 @@ export default function App() {
         void invoke("voice_ran", { id: payload.id, message, error }).catch(() => {});
       }),
       // Voice changed something outside this window's own controls.
-      listen<string>("harness://changed", ({ payload }) => {
+      subscribe<string>("harness://changed", ({ payload }) => {
         if (payload === "roles") {
           void invoke<SessionInfo["roles"]>("session_roles")
             .then((roles) => setSession((current) => (current ? { ...current, roles } : current)))
@@ -343,8 +340,8 @@ export default function App() {
             .catch(() => {});
         }
       }),
-      listen<{ phase: VoicePhase }>("voice://state", ({ payload }) => setVoicePhase(payload.phase)),
-      listen<Heard>("voice://heard", ({ payload }) => {
+      subscribe<{ phase: VoicePhase }>("voice://state", ({ payload }) => setVoicePhase(payload.phase)),
+      subscribe<Heard>("voice://heard", ({ payload }) => {
         const { interpretation, done, error, pending } = payload;
         const outcome = interpretation.outcome;
         // Words for the head agent are never sent unseen: they go in the chat box.
@@ -363,9 +360,7 @@ export default function App() {
         setChat((prev) => [...prev, { kind: "notice", tone: error ? "error" : "info", text: `${said} → ${result}` }]);
       }),
     ];
-    return () => {
-      offs.forEach((off) => void off.then((f) => f()));
-    };
+    return () => offs.forEach((off) => off());
   }, []);
 
   async function startNight(config: NightConfig) {
@@ -481,12 +476,9 @@ export default function App() {
   }, []);
 
   // The head agent added or made a project from the chat: it joins the sidebar.
-  useEffect(() => {
-    const off = listen<string>("harness://changed", ({ payload }) => {
-      if (payload === "projects") void refreshProjects();
-    });
-    return () => void off.then((stop) => stop());
-  }, [refreshProjects]);
+  useTauriEvent<string>("harness://changed", (payload) => {
+    if (payload === "projects") void refreshProjects();
+  });
 
   /** Open (creating if need be) the home folder, the chat the app lands in. */
   const openHome = useCallback(async () => {
@@ -639,159 +631,159 @@ export default function App() {
     };
   }, [homeRoot]);
 
+  // Every project's events, heard once for the life of the window. The handler reads the
+  // latest state on each event, so switching projects neither drops events while it
+  // re-subscribes nor leaves a decision (like whether a change lands by itself) to the
+  // autonomy level of an earlier render.
+  useTauriEvent<ProjectHarnessEvent>("harness://event", (payload) => {
+    if (!session) return;
+    // Any project's head reports its MCP servers as it starts; kept per project so the
+    // Tools view shows the truth for whichever is in front.
+    const fromHead = payload.project === homeRoot;
+    if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-") && fromHead) {
+      setHeadModel(payload.model);
+      setHeadPrompt(null);
+    }
+    if (payload.type === "prompt_size" && payload.run_id.startsWith("orchestrator-") && fromHead) {
+      setHeadPrompt(payload.tokens);
+    }
+    if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-")) {
+      const failed = payload.mcp_failed ?? [];
+      setMcpStatus((prev) => ({
+        ...prev,
+        [payload.project]: {
+          connected: payload.mcp_servers.filter((name) => !failed.includes(name)),
+          failed,
+        },
+      }));
+    }
+
+    // Every project emits on this one channel, each event tagged with its project. The
+    // head agent's own events come from home and make the chat. A project's workers go
+    // into the one worker table and Flow, tagged, and what it lands shows in the chat
+    // too, since the head agent sent them; the project in view decides what is shown.
+    const inView = payload.project === session.project_root;
+    if (!fromHead) void refreshProjects();
+    if ("worker_id" in payload && typeof payload.worker_id === "string" && !workerProject.current[payload.worker_id]) {
+      workerProject.current[payload.worker_id] = payload.project;
+    }
+
+    if (payload.type === "subagent_started") {
+      subagentRoles.current[payload.tool_use_id] = payload.subagent_type;
+    }
+    if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
+      setChat((prev) => reduceChat(prev, payload, headRun));
+    }
+    const flow = toFlow(payload, headRun.current, workersRef.current);
+    if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
+    if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
+    setWorkers((prev) => reduceWorkers(prev, payload));
+
+    if (payload.type === "api_retry") {
+      setRateLimited(payload.error === "rate_limit");
+    }
+    if (payload.type === "turn_interrupted") setBusy(false);
+    // Meridian told the head agent something (a worker finished): that starts a turn.
+    if (payload.type === "head_notice" && payload.run_id === headRun.current) setBusy(true);
+    // Its process died mid-turn: nothing more is coming for that turn.
+    if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
+    if (payload.type === "plan_updated") {
+      const incoming = payload.plan;
+      setPlanBy((prev) => {
+        const current = prev[payload.project] ?? null;
+        // A discarded plan leaves the board only if it is the one on it.
+        const next = incoming.status === "discarded" ? (current?.id === incoming.id ? null : current) : incoming;
+        return { ...prev, [payload.project]: next };
+      });
+      if (incoming.status === "draft") {
+        // A plan for the project in view opens; one elsewhere waits in the inbox.
+        if (inView) setActivePane("plan");
+        void notifyIfAway("The head agent proposed a plan", incoming.title);
+      }
+    }
+    if (payload.type === "watch_updated") {
+      const incoming = payload.finding;
+      setFindingsBy((prev) => ({
+        ...prev,
+        [payload.project]: [incoming, ...(prev[payload.project] ?? []).filter((f) => f.id !== incoming.id)],
+      }));
+      if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
+    }
+    if (payload.type === "night_updated") {
+      const incoming = payload.report;
+      if (inView) setNight(incoming);
+      if (incoming.status !== "running" && !incoming.proposed_as) {
+        const kept = incoming.experiments.filter((e) => e.kept).length;
+        void notifyIfAway(
+          "The night shift is over",
+          kept > 0 ? `${kept} improvement(s) kept — review them on the Night tab.` : "Nothing was kept.",
+        );
+      }
+    }
+    if (payload.type === "sign_in_problem") {
+      setSignIn({ problem: payload.message });
+      void notifyIfAway("Claude's sign-in failed", "Open Meridian to reconnect or sign in again.");
+    }
+    if (payload.type === "permission_request" && payload.run_id === headRun.current) {
+      void notifyIfAway("The head agent is asking to do something", payload.description);
+    }
+    if (payload.type === "run_finished") {
+      if (payload.run_id === headRun.current) {
+        setBusy(false);
+        // It may have just made the first commit itself.
+        void checkCommits();
+      }
+      setRateLimited(false);
+      void refreshUsage();
+    }
+    if (payload.type === "worker_finished") {
+      void refreshUsage();
+      void refreshProjects();
+      void notifyIfAway(
+        payload.is_error ? "A worker stopped without finishing" : "A worker finished",
+        firstLine(payload.summary),
+      );
+    }
+    // Ready to review once it has been checked, not merely proposed — so the
+    // notification can say how worried to be.
+    if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
+      const { report } = payload;
+      void notifyIfAway(
+        report.verified
+          ? `A change is ready to review — ${report.risk} risk`
+          : "A change is ready to review — unverified",
+        report.reasons[0] ?? "Checks passed.",
+      );
+    }
+    if (payload.type === "merge_landed" && payload.automatic) {
+      void notifyIfAway(
+        "A change landed by itself",
+        `${payload.risk ?? "verified"} risk — open the app to undo it if you disagree.`,
+      );
+    }
+    if (payload.type === "merge_not_landed") {
+      void notifyIfAway("A change could not land by itself", payload.reason);
+    }
+    if (payload.type === "delegation_requested") {
+      void notifyIfAway("The head agent wants to delegate", `${payload.role}: ${firstLine(payload.task)}`);
+    }
+    if (
+      payload.type === "worker_spawned" ||
+      payload.type === "merge_requested" ||
+      payload.type === "merge_landed" ||
+      payload.type === "delegation_requested"
+    ) {
+      void refreshProjects();
+    }
+  });
+
   useEffect(() => {
     if (!session) return;
-
-    const unlisten = listen<ProjectHarnessEvent>("harness://event", ({ payload }) => {
-      // Any project's head reports its MCP servers as it starts; kept per project so the
-      // Tools view shows the truth for whichever is in front.
-      const fromHead = payload.project === homeRoot;
-      if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-") && fromHead) {
-        setHeadModel(payload.model);
-        setHeadPrompt(null);
-      }
-      if (payload.type === "prompt_size" && payload.run_id.startsWith("orchestrator-") && fromHead) {
-        setHeadPrompt(payload.tokens);
-      }
-      if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-")) {
-        const failed = payload.mcp_failed ?? [];
-        setMcpStatus((prev) => ({
-          ...prev,
-          [payload.project]: {
-            connected: payload.mcp_servers.filter((name) => !failed.includes(name)),
-            failed,
-          },
-        }));
-      }
-
-      // Every project emits on this one channel, each event tagged with its project. The
-      // head agent's own events come from home and make the chat. A project's workers go
-      // into the one worker table and Flow, tagged, and what it lands shows in the chat
-      // too, since the head agent sent them; the project in view decides what is shown.
-      const inView = payload.project === session.project_root;
-      if (!fromHead) void refreshProjects();
-      if ("worker_id" in payload && typeof payload.worker_id === "string" && !workerProject.current[payload.worker_id]) {
-        workerProject.current[payload.worker_id] = payload.project;
-      }
-
-      if (payload.type === "subagent_started") {
-        subagentRoles.current[payload.tool_use_id] = payload.subagent_type;
-      }
-      if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
-        setChat((prev) => reduceChat(prev, payload, headRun));
-      }
-      const flow = toFlow(payload, headRun.current, workersRef.current);
-      if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
-      if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
-      setWorkers((prev) => reduceWorkers(prev, payload));
-
-      if (payload.type === "api_retry") {
-        setRateLimited(payload.error === "rate_limit");
-      }
-      if (payload.type === "turn_interrupted") setBusy(false);
-      // Meridian told the head agent something (a worker finished): that starts a turn.
-      if (payload.type === "head_notice" && payload.run_id === headRun.current) setBusy(true);
-      // Its process died mid-turn: nothing more is coming for that turn.
-      if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
-      if (payload.type === "plan_updated") {
-        const incoming = payload.plan;
-        setPlanBy((prev) => {
-          const current = prev[payload.project] ?? null;
-          // A discarded plan leaves the board only if it is the one on it.
-          const next = incoming.status === "discarded" ? (current?.id === incoming.id ? null : current) : incoming;
-          return { ...prev, [payload.project]: next };
-        });
-        if (incoming.status === "draft") {
-          // A plan for the project in view opens; one elsewhere waits in the inbox.
-          if (inView) setActivePane("plan");
-          void notifyIfAway("The head agent proposed a plan", incoming.title);
-        }
-      }
-      if (payload.type === "watch_updated") {
-        const incoming = payload.finding;
-        setFindingsBy((prev) => ({
-          ...prev,
-          [payload.project]: [incoming, ...(prev[payload.project] ?? []).filter((f) => f.id !== incoming.id)],
-        }));
-        if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
-      }
-      if (payload.type === "night_updated") {
-        const incoming = payload.report;
-        if (inView) setNight(incoming);
-        if (incoming.status !== "running" && !incoming.proposed_as) {
-          const kept = incoming.experiments.filter((e) => e.kept).length;
-          void notifyIfAway(
-            "The night shift is over",
-            kept > 0 ? `${kept} improvement(s) kept — review them on the Night tab.` : "Nothing was kept.",
-          );
-        }
-      }
-      if (payload.type === "sign_in_problem") {
-        setSignIn({ problem: payload.message });
-        void notifyIfAway("Claude's sign-in failed", "Open Meridian to reconnect or sign in again.");
-      }
-      if (payload.type === "permission_request" && payload.run_id === headRun.current) {
-        void notifyIfAway("The head agent is asking to do something", payload.description);
-      }
-      if (payload.type === "run_finished") {
-        if (payload.run_id === headRun.current) {
-          setBusy(false);
-          // It may have just made the first commit itself.
-          void checkCommits();
-        }
-        setRateLimited(false);
-        void refreshUsage();
-      }
-      if (payload.type === "worker_finished") {
-        void refreshUsage();
-        void refreshProjects();
-        void notifyIfAway(
-          payload.is_error ? "A worker stopped without finishing" : "A worker finished",
-          firstLine(payload.summary),
-        );
-      }
-      // Ready to review once it has been checked, not merely proposed — so the
-      // notification can say how worried to be.
-      if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
-        const { report } = payload;
-        void notifyIfAway(
-          report.verified
-            ? `A change is ready to review — ${report.risk} risk`
-            : "A change is ready to review — unverified",
-          report.reasons[0] ?? "Checks passed.",
-        );
-      }
-      if (payload.type === "merge_landed" && payload.automatic) {
-        void notifyIfAway(
-          "A change landed by itself",
-          `${payload.risk ?? "verified"} risk — open the app to undo it if you disagree.`,
-        );
-      }
-      if (payload.type === "merge_not_landed") {
-        void notifyIfAway("A change could not land by itself", payload.reason);
-      }
-      if (payload.type === "delegation_requested") {
-        void notifyIfAway("The head agent wants to delegate", `${payload.role}: ${firstLine(payload.task)}`);
-      }
-      if (
-        payload.type === "worker_spawned" ||
-        payload.type === "merge_requested" ||
-        payload.type === "merge_landed" ||
-        payload.type === "delegation_requested"
-      ) {
-        void refreshProjects();
-      }
-    });
-
     // The five-hour window may already have burn in it from an earlier session in this
     // project, so show it on open rather than only after the first run finishes.
     void refreshUsage();
     void refreshProjects();
-
-    return () => {
-      void unlisten.then((off) => off());
-    };
-  }, [session, homeRoot, refreshUsage, refreshProjects]);
+  }, [session, refreshUsage, refreshProjects]);
 
   /** `shown` is how it reads in the chat, when that differs — a 🎙 for what was said. */
   async function send(text: string, shown: string = text, images: ChatImage[] = []) {

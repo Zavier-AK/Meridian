@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import FleetSetup from "./FleetSetup";
 import ChecksPanel from "./ChecksPanel";
 import type { DetectedBackend, FleetInspection, Role } from "./types";
@@ -31,12 +31,12 @@ export default function BuildModels({ projectRoot, backends, onRolesChanged }: P
         .catch((err) => !cancelled && setError(String(err)));
     void load();
     // A role moved by voice while Settings is open.
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    const off = subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "roles") void load();
     });
     return () => {
       cancelled = true;
-      void off.then((f) => f());
+      off();
     };
   }, [projectRoot]);
 
