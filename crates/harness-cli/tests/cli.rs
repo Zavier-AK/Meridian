@@ -103,6 +103,7 @@ fn help_names_every_command_but_the_hook() {
         "mcp-serve",
         "night",
         "voice",
+        "eval",
         "usage",
     ] {
         assert!(text.contains(command), "{command} missing from:\n{text}");
