@@ -329,13 +329,25 @@ pub fn parse_score(output: &str) -> Option<f64> {
 }
 
 /// A number at the start of a token, with any unit after it dropped: `12.5ms` is 12.5.
-/// A token that starts with a letter (`v2`, `x86`) is not a number.
+/// A token that starts with a letter (`v2`, `x86`) is not a number. An exponent counts
+/// (`1.5e-05`, as Python prints a small loss), but only with digits after it.
 fn leading_number(token: &str) -> Option<f64> {
-    let end = token
+    let mut end = token
         .char_indices()
         .find(|&(i, c)| !(c.is_ascii_digit() || c == '.' || ((c == '-' || c == '+') && i == 0)))
         .map(|(i, _)| i)
         .unwrap_or(token.len());
+    let rest = &token.as_bytes()[end..];
+    if end > 0 && matches!(rest.first(), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(rest.get(1), Some(b'-' | b'+')));
+        let digits = rest[1 + sign..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits > 0 {
+            end += 1 + sign + digits;
+        }
+    }
     token[..end]
         .trim_end_matches('.')
         .parse::<f64>()
@@ -540,6 +552,13 @@ mod tests {
         assert_eq!(parse_score("score: 0.91."), Some(0.91));
         assert_eq!(parse_score("nothing to see"), None);
         assert_eq!(parse_score("NaN inf"), None);
+        // Scientific notation, as Python prints a small loss.
+        assert_eq!(parse_score("epoch 3 loss=1.5e-05"), Some(1.5e-5));
+        assert_eq!(parse_score("val: 2E+3"), Some(2000.0));
+        // A unit that starts with an `e` is still a unit.
+        assert_eq!(parse_score("width 3em"), Some(3.0));
+        assert_eq!(parse_score("4e"), Some(4.0));
+        assert_eq!(parse_score("1e999"), None);
     }
 
     #[test]
