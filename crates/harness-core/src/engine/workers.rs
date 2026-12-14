@@ -110,6 +110,100 @@ impl Harness {
             }
             restored += 1;
         }
+        restored += self.restore_waiting_on_the_person().await?;
+        Ok(restored)
+    }
+
+    /// What an earlier run left waiting on the person and nothing else: delegations
+    /// proposed under `Ask` and never answered, and the plan they were reviewing. Neither
+    /// had run anything, so neither has a branch to come back from; both are in the event
+    /// log. They come back exactly as they were — still waiting, nothing started. Returns
+    /// how many delegations came back.
+    async fn restore_waiting_on_the_person(&self) -> Result<usize> {
+        let (requested, plans) = {
+            let store = self.store.lock().await;
+            (
+                store.project_events_of(&self.session_id, "delegation_requested")?,
+                store.project_events_of(&self.session_id, "plan_updated")?,
+            )
+        };
+
+        let mut restored = 0;
+        for event in requested {
+            let HarnessEvent::DelegationRequested {
+                worker_id,
+                role,
+                task,
+            } = event
+            else {
+                continue;
+            };
+            if self.worker(&worker_id).await.is_some() {
+                continue;
+            }
+            // Answered — approved, declined, stopped — if anything was said of it since.
+            let history = self
+                .store
+                .lock()
+                .await
+                .worker_history(&worker_id)
+                .unwrap_or_default();
+            if !matches!(
+                history.last(),
+                Some(HarnessEvent::DelegationRequested { .. })
+            ) {
+                continue;
+            }
+            self.approvals.write().await.insert(
+                worker_id.clone(),
+                PendingDelegation {
+                    role: role.clone(),
+                    task: task.clone(),
+                    // Not recorded with the request; the task is self-contained.
+                    context_files: Vec::new(),
+                },
+            );
+            self.upsert(WorkerRecord {
+                id: worker_id,
+                role,
+                status: WorkerStatus::AwaitingApproval,
+                task,
+                summary: String::new(),
+                usage: Usage::default(),
+                diff: None,
+                branch: None,
+                is_error: false,
+            })
+            .await;
+            restored += 1;
+        }
+
+        // Each plan as it was last recorded; a draft the person was still reviewing comes
+        // back. A newer draft replaces older ones, as it did when it was proposed.
+        let mut latest: HashMap<String, crate::plan::Plan> = HashMap::new();
+        let mut order = Vec::new();
+        for event in plans {
+            if let HarnessEvent::PlanUpdated { plan } = event {
+                order.push(plan.id.clone());
+                latest.insert(plan.id.clone(), plan);
+            }
+        }
+        let draft = order
+            .iter()
+            .rev()
+            .filter_map(|id| latest.get(id))
+            .find(|plan| plan.status == crate::plan::PlanStatus::Draft);
+        if let Some(draft) = draft {
+            let mut plans = self.plans.write().await;
+            if !plans
+                .values()
+                .any(|p| p.status == crate::plan::PlanStatus::Draft)
+            {
+                plans
+                    .entry(draft.id.clone())
+                    .or_insert_with(|| draft.clone());
+            }
+        }
         Ok(restored)
     }
 
