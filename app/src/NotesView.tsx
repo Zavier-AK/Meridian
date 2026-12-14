@@ -36,6 +36,7 @@ export default function NotesView({ initialPath, onClose }: Props) {
   const [selected, setSelected] = useState<string | null>(initialPath);
   const [text, setText] = useState<string | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
+  const [readError, setReadError] = useState<string | null>(null);
 
   const load = useCallback(() => {
     invoke<NotesListing>("notes_list")
@@ -68,13 +69,30 @@ export default function NotesView({ initialPath, onClose }: Props) {
     }
   }, [listing, selected]);
 
+  // Another note: whatever was being edited belongs to the last one.
   useEffect(() => {
     setDraft(null);
     setText(null);
+    setReadError(null);
+  }, [selected]);
+
+  // Read the note, and again when the folder changes (an agent wrote to it). A re-read
+  // never touches an edit in progress, and a read that comes back after another note
+  // was picked is dropped: shown under the wrong name, Edit and Save would have written
+  // one note's text over another.
+  useEffect(() => {
     if (!selected) return;
+    let current = true;
     invoke<string>("note_read", { path: selected })
-      .then(setText)
-      .catch((err) => setText(`Couldn't read it: ${String(err)}`));
+      .then((read) => {
+        if (!current) return;
+        setText(read);
+        setReadError(null);
+      })
+      .catch((err) => current && setReadError(`Couldn't read it: ${String(err)}`));
+    return () => {
+      current = false;
+    };
   }, [selected, listing]);
 
   const groups = useMemo(
@@ -175,6 +193,8 @@ export default function NotesView({ initialPath, onClose }: Props) {
             <div className="notes-rendered markdown">
               <Markdown remarkPlugins={[remarkGfm]}>{text.replace(/<!--[\s\S]*?-->/g, "")}</Markdown>
             </div>
+          ) : readError ? (
+            <p className="error">{readError}</p>
           ) : (
             selected && <p className="muted">Reading…</p>
           )}
