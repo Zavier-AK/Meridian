@@ -3098,6 +3098,141 @@ async fn two_schedules_with_one_name_start_one_worker() {
     assert_eq!(f.harness.workers().await.len(), 1, "started once");
 }
 
+fn one_schedule(
+    name: &str,
+    to: harness_core::watch::Target,
+    task: &str,
+) -> harness_core::watch::WatchConfig {
+    use harness_core::watch::{Mode, Schedule, WatchConfig};
+    WatchConfig {
+        ci: Mode::Off,
+        reviews: Mode::Off,
+        schedules: vec![Schedule {
+            name: name.into(),
+            at: "00:00".into(),
+            days: vec![],
+            to,
+            task: task.into(),
+            mode: Mode::Auto,
+        }],
+        ..WatchConfig::default()
+    }
+}
+
+/// With the dial on Ask, even a watcher set to start by itself only puts its finding in
+/// the inbox; nothing runs until the person starts it.
+#[tokio::test]
+async fn under_ask_an_automatic_finding_waits_in_the_inbox() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    f.harness
+        .set_autonomy(harness_core::autonomy::Autonomy::Ask)
+        .await;
+    f.harness
+        .save_watch_config(&one_schedule("Nightly", Target::Build, "WRITE:n.txt:n"))
+        .await
+        .unwrap();
+    let deliveries = f
+        .harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    assert!(deliveries.is_empty());
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings[0].state, FindingState::Waiting);
+    assert!(f.harness.workers().await.is_empty(), "nothing ran");
+
+    // Started by hand, it hands its task to a worker.
+    let id = status.findings[0].id.clone();
+    assert!(f.harness.start_finding(&id).await.unwrap().is_none());
+    let FindingState::Started {
+        worker_id: Some(worker),
+    } = f.harness.watch_status().await.unwrap().findings[0]
+        .state
+        .clone()
+    else {
+        panic!("started on a worker");
+    };
+    assert_eq!(finished(&f, &worker).await.status, WorkerStatus::Done);
+}
+
+/// A finding that should start by itself but can't (no default role to hand it to) is
+/// kept waiting with why, not lost and not marked started.
+#[tokio::test]
+async fn an_automatic_finding_that_cannot_start_waits_with_why() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture_with(&ROLES.replace("default_role = \"builder\"\n", "")).await;
+    f.harness
+        .save_watch_config(&one_schedule("Nightly", Target::Build, "WRITE:n.txt:n"))
+        .await
+        .unwrap();
+    f.harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.state, FindingState::Waiting);
+    assert!(
+        finding.summary.contains("couldn't start") && finding.summary.contains("default role"),
+        "{}",
+        finding.summary
+    );
+    // Its moment has passed, but it isn't found again on the next pass.
+    f.harness
+        .watch_tick(offset_where_it_is(6), true)
+        .await
+        .unwrap();
+    assert_eq!(f.harness.watch_status().await.unwrap().findings.len(), 1);
+}
+
+/// A message for the head agent that couldn't be delivered goes back to waiting, and a
+/// dismissed finding stays dismissed across a restart (the state is on disk).
+#[tokio::test]
+async fn findings_can_be_reopened_and_dismissed_and_it_sticks() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture().await;
+    f.harness
+        .save_watch_config(&one_schedule("Update", Target::Head, "Draft the update"))
+        .await
+        .unwrap();
+    let deliveries = f
+        .harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "an automatic head message is handed back"
+    );
+    let id = deliveries[0].finding_id.clone();
+    assert!(deliveries[0].text.contains("Draft the update"));
+
+    f.harness
+        .reopen_finding(&id, "the head agent was asleep")
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.state, FindingState::Waiting);
+    assert!(finding.summary.contains("the head agent was asleep"));
+
+    f.harness.dismiss_finding(&id).await.unwrap();
+    assert!(
+        f.harness.start_finding(&id).await.is_err(),
+        "dismissed is final"
+    );
+    assert!(f.harness.dismiss_finding("no-such").await.is_err());
+
+    // A fresh engine on the same project reads the same inbox.
+    let state = harness_core::watch::WatchState::load(&f.root);
+    assert_eq!(state.findings[0].state, FindingState::Dismissed);
+    assert_eq!(harness_core::watch::waiting(&state), 0);
+}
+
 #[tokio::test]
 async fn the_one_head_agent_reaches_a_project_by_name_and_its_work_stays_there() {
     let home = fixture().await;
