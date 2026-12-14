@@ -2306,7 +2306,8 @@ async fn work_waiting_for_review_survives_a_restart() {
 
 #[tokio::test]
 async fn a_change_that_no_longer_merges_fails_its_checks_and_waits() {
-    let mut f = fixture_with(&passing_verify()).await;
+    // Left to the person: automatic rounds would take it back to its worker instead.
+    let mut f = fixture_with(&person_fixes_it()).await;
     f.harness.set_autonomy(Autonomy::LandMost).await;
     let record = f
         .harness
