@@ -72,6 +72,10 @@ setup = []
 #                  merge conflict, a serious review finding) goes back to its
 #                  worker with what failed, before it reaches you. Default 2;
 #                  0 shows every failure to you as it is.
+#   cross_review — when the reviewer is the same vendor as the model that wrote
+#                  the change, another vendor's readonly role reviews instead,
+#                  if it can run (on by default; Codex's `reviewer` below makes
+#                  this work the day codex is installed).
 #
 # [verify.preview] — optional: how to serve the app, so a change to its front
 # end is shown on the card as screenshots, before and after. `serve` runs in
@@ -89,6 +93,7 @@ commands = []
 # escalate_to  = "architect"
 # timeout_secs = 900
 # fix_rounds   = 2
+# cross_review = true
 #
 # [verify.preview]
 # serve = "npm run dev -- --port {port}"
