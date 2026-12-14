@@ -198,6 +198,14 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          - The user decides how much runs without them. A delegation that comes back \
          `awaiting_approval` starts once they approve it, and you will be told how it \
          ends; do not wait or poll for it.\n\
+         - Keep your own context small: every turn re-reads all of it, so a file you \
+         read here is paid for again on every turn after. Read only what you need to \
+         write a brief (Grep and Glob to find it, a file or two at most), and hand any \
+         wider investigation to a read-only role. Name files in `context_files` rather \
+         than pasting their contents into a task.\n\
+         - Notices about finished work may arrive together, or after the person's \
+         message. A change already waiting for their review needs no message of its \
+         own; mention it when it bears on what they asked.\n\
          - Your own tools are for reading. A shell command or file change you run \
          yourself waits for the person to allow it in the chat, so keep those to small \
          housekeeping they asked for (a git command, a `.gitignore`), say what you are \
@@ -1031,6 +1039,14 @@ mod tests {
         assert!(brief.contains("builder"));
         assert!(brief.contains("reviewer"));
         assert!(!brief.contains("do NOT delegate"));
+    }
+
+    #[test]
+    fn brief_keeps_the_heads_context_small() {
+        let brief = orchestrator_brief(&fleet());
+        assert!(brief.contains("every turn re-reads all of it"));
+        assert!(brief.contains("context_files"));
+        assert!(brief.contains("Notices about finished work may arrive together"));
     }
 
     #[test]
