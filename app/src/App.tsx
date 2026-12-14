@@ -1271,7 +1271,7 @@ export default function App() {
               primary: true,
               run: () => void watchAct("watch_start", finding.id, root),
             },
-            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
+            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }).catch(() => {}) }] : []),
             { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id, root) },
           ],
         };

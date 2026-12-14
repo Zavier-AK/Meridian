@@ -227,7 +227,7 @@ export default function GitHubView({
             </button>
           )}
           {web && (
-            <button onClick={() => void invoke("open_link", { url: web })}>Open on GitHub</button>
+            <button onClick={() => void invoke("open_link", { url: web }).catch(() => {})}>Open on GitHub</button>
           )}
         </div>
       </div>
@@ -371,7 +371,7 @@ export default function GitHubView({
                     <button disabled={busy !== null} onClick={() => void act("checkout_pr", undefined, pr.number)}>
                       Check out
                     </button>
-                    <button className="ghost" onClick={() => void invoke("open_link", { url: pr.url })}>
+                    <button className="ghost" onClick={() => void invoke("open_link", { url: pr.url }).catch(() => {})}>
                       Open
                     </button>
                   </div>

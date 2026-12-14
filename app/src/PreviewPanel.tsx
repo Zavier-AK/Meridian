@@ -121,15 +121,16 @@ export default function PreviewPanel({
   useLayoutEffect(() => {
     shouldShow.current = active && !obscured;
     if (!shouldShow.current) {
-      void invoke("set_preview_visible", { visible: false });
+      void invoke("set_preview_visible", { visible: false }).catch(() => {});
       return;
     }
 
     const nextBounds = bounds();
     if (nextBounds) {
-      void ensurePreview(nextBounds).then(() =>
-        invoke("set_preview_visible", { visible: shouldShow.current }),
-      );
+      // A preview that can't be made says why in the panel; nothing else to do here.
+      void ensurePreview(nextBounds)
+        .then(() => invoke("set_preview_visible", { visible: shouldShow.current }))
+        .catch(() => {});
     }
   }, [active, obscured, bounds, ensurePreview]);
 
@@ -144,9 +145,9 @@ export default function PreviewPanel({
         const nextBounds = bounds();
         if (!nextBounds || !shouldShow.current) return;
         if (created.current) {
-          void invoke("set_preview_bounds", { bounds: nextBounds });
+          void invoke("set_preview_bounds", { bounds: nextBounds }).catch(() => {});
         } else {
-          void ensurePreview(nextBounds);
+          void ensurePreview(nextBounds).catch(() => {});
         }
       });
     };
