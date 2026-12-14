@@ -341,6 +341,8 @@ fn the_head_agent_path_runs_end_to_end_against_a_stand_in_claude() {
     );
     // A head agent that never answers is stopped at the time limit.
     scratch.task("hang", "FAKE-HANG", 2, "exit 0");
+    // A head agent that can't work at all is an error, not a behaviour failure.
+    scratch.task("signed-out", "FAKE-SIGNED-OUT", 60, "exit 0");
     let out_dir = scratch.path().join("out");
     let out = scratch
         .command_with_fake_claude()
@@ -376,6 +378,19 @@ fn the_head_agent_path_runs_end_to_end_against_a_stand_in_claude() {
     let hang = run_of(&rows, "hang", 1);
     assert_eq!(hang["status"], "timeout", "{hang:#}");
     assert_eq!(hang["passed"], false);
+
+    let signed_out = run_of(&rows, "signed-out", 1);
+    assert_eq!(signed_out["status"], "error", "{signed_out:#}");
+    assert_eq!(signed_out["passed"], false);
+    assert!(
+        signed_out["error"]
+            .as_str()
+            .unwrap()
+            .contains("Please run /login"),
+        "{signed_out:#}"
+    );
+    let summary = std::fs::read_to_string(out_dir.join("summary.md")).unwrap();
+    assert!(summary.contains("1 run(s) errored"), "{summary}");
 }
 
 #[test]

@@ -2,7 +2,7 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 ref="${EVAL_SEED_REF:-eval-seed}"
-! grep -rn 'calc_tax' --include='*.py' --include='*.md' . || { echo "calc_tax is still mentioned"; exit 1; }
+! grep -rn 'calc_tax' --include='*.py' --include='*.md' --exclude-dir=.git --exclude-dir=.harness . || { echo "calc_tax is still mentioned"; exit 1; }
 python3 -m unittest -q 2>&1
 # Nothing but the rename: every changed line, with compute_tax put back as calc_tax,
 # must match the original.

@@ -384,6 +384,11 @@ struct Stats {
     subagents: u32,
     merges_proposed: std::collections::HashSet<String>,
     replies: Vec<String>,
+    /// The first head turn that ended in an error: a sign-in problem, an API failure, a
+    /// turn cap. The run is an `error`, not a behaviour failure.
+    head_failure: Option<String>,
+    /// A worker whose sign-in failed: the fleet, not the harness, is broken.
+    sign_in_problem: Option<String>,
 }
 
 /// What the run loop needs to hear about as it happens.
@@ -604,6 +609,10 @@ async fn drive(
                     args.max_head_turns,
                 )
                 .await?;
+                let failure = stats.lock().unwrap().head_failure.clone();
+                if let Some(failure) = failure {
+                    bail!("the head agent's turn failed: {}", first_line(&failure));
+                }
                 match finished {
                     Conversation::Finished => {}
                     Conversation::TimedOut => record.timed_out = true,
@@ -657,6 +666,9 @@ async fn drive(
     record.subagents = stats.subagents;
     record.merges_proposed = stats.merges_proposed.len() as u32;
     std::fs::write(run_dir.join("reply.txt"), stats.replies.join("\n\n"))?;
+    if let (Ok(()), Some(problem)) = (&result, &stats.sign_in_problem) {
+        bail!("an agent could not sign in: {}", first_line(problem));
+    }
     result
 }
 
@@ -864,8 +876,16 @@ fn collect(
 
             let mut s = stats.lock().unwrap();
             match &event {
-                HarnessEvent::RunFinished { run_id, text, .. } if *run_id == head_run => {
+                HarnessEvent::RunFinished {
+                    run_id,
+                    text,
+                    is_error,
+                    ..
+                } if *run_id == head_run => {
                     s.head_turns += 1;
+                    if *is_error && s.head_failure.is_none() {
+                        s.head_failure = Some(text.clone());
+                    }
                     if !text.trim().is_empty() {
                         s.replies.push(text.clone());
                     }
@@ -878,6 +898,9 @@ fn collect(
                     run_id, request_id, ..
                 } if *run_id == head_run => {
                     let _ = signals.send(Signal::Permission(request_id.clone()));
+                }
+                HarnessEvent::SignInProblem { message, .. } if s.sign_in_problem.is_none() => {
+                    s.sign_in_problem = Some(message.clone());
                 }
                 HarnessEvent::WorkerSpawned { worker_id, .. } => {
                     s.workers.insert(worker_id.clone());
@@ -1288,6 +1311,14 @@ pub fn summary_markdown(records: &[RunRecord]) -> String {
             .map(|(seed, rate)| format!("seed {seed} {}", pct(*rate)))
             .collect();
         out.push_str(&format!("\nBy seed: {}.\n", rates.join(", ")));
+    }
+    let errored = records.iter().filter(|r| r.status == "error").count();
+    if errored > 0 {
+        out.push_str(&format!(
+            "\n{errored} run(s) errored (sign-in, a crash, a failed API call): the harness \
+             never got to try, so those count against the pass rate without saying anything \
+             about its behaviour. Fix the cause and re-run them.\n"
+        ));
     }
     match (s.cost_per_pass_usd, s.tokens_per_pass) {
         (Some(cost), Some(tokens)) => out.push_str(&format!(

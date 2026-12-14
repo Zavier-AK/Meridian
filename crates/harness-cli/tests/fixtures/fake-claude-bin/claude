@@ -7,6 +7,7 @@ assistant message and a `result`. What it does is steered by markers in the mess
   FAKE-DELEGATE:<role>:<task>  calls the harness's `delegate` tool and waits for it
   FAKE-ASYNC:<role>:<task>     calls `delegate_async` and ends the turn at once
   FAKE-HANG                    never answers (for time limits)
+  FAKE-SIGNED-OUT              ends the turn in an error, as a signed-out CLI does
 
 Anything else is answered with "fake head heard: <first line>".
 """
@@ -108,6 +109,10 @@ for line in sys.stdin:
         continue
     text = text_of(message)
     if "FAKE-HANG" in text:
+        continue
+    if "FAKE-SIGNED-OUT" in text:
+        emit({"type": "result", "subtype": "success", "is_error": True,
+              "result": "Invalid API key · Please run /login", "session_id": "fake-session"})
         continue
     reply = "fake head heard: " + text.strip().splitlines()[0] if text.strip() else "?"
     for name, tool in (("FAKE-DELEGATE", "delegate"), ("FAKE-ASYNC", "delegate_async")):
