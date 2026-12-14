@@ -2747,7 +2747,8 @@ async fn a_review_night_needs_a_tasks_list_and_a_reviewer() {
 /// until when, and can still be stopped while it waits.
 #[tokio::test]
 async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
-    let mut f = fixture().await;
+    // No moving work to the fallback early, so it has to wait.
+    let mut f = fixture_with(&format!("{ROLES}\n[limits]\nshift_at_window_percent = 0\n")).await;
     let reset = time::OffsetDateTime::now_utc().unix_timestamp() + 3_600;
     f.harness
         .note_event(&HarnessEvent::QuotaReport {
@@ -3042,4 +3043,67 @@ async fn a_head_conversation_too_large_to_carry_starts_fresh_with_a_recap() {
     assert!(recap.contains("You have shop open."), "{recap}");
     assert_eq!(harness.resumable_backend_session().await.unwrap(), None);
     assert!(!harness.head_needs_fresh_start().await);
+}
+
+// ------------------------------------------------------------- allowance routing
+
+async fn claude_at(f: &Fixture, used: f64) {
+    f.harness
+        .note_event(&HarnessEvent::QuotaReport {
+            run_id: "orchestrator-s1".into(),
+            provider: "claude".into(),
+            status: "allowed".into(),
+            windows: vec![harness_core::quota::QuotaWindow {
+                label: "5h".into(),
+                used_percent: used,
+                resets_at: Some(time::OffsetDateTime::now_utc().unix_timestamp() + 3600),
+            }],
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_nearly_spent_subscription_sends_work_to_a_local_fallback_first() {
+    let mut f = fixture().await;
+    claude_at(&f, 85.0).await;
+    // `builder` is Claude, falling back to a local (mock) role.
+    let record = f
+        .harness
+        .delegate("builder", "WRITE:a.txt:hi", vec![])
+        .await
+        .unwrap();
+    assert_eq!(record.role, "local_builder");
+    assert!(!record.is_error, "{}", record.summary);
+    let routed = drain(&mut f.events).into_iter().find_map(|e| match e {
+        HarnessEvent::WorkerRouted {
+            from, to, reason, ..
+        } => Some((from, to, reason)),
+        _ => None,
+    });
+    let (from, to, reason) = routed.expect("the move is announced");
+    assert_eq!((from.as_str(), to.as_str()), ("builder", "local_builder"));
+    assert!(reason.contains("85% used"), "{reason}");
+}
+
+#[tokio::test]
+async fn with_room_left_or_routing_off_work_stays_on_its_role() {
+    for (used, roles) in [
+        (40.0, ROLES.to_string()),
+        (
+            95.0,
+            format!("{ROLES}\n[limits]\nshift_at_window_percent = 0\n"),
+        ),
+    ] {
+        let mut f = fixture_with(&roles).await;
+        claude_at(&f, used).await;
+        let record = f
+            .harness
+            .delegate("builder", "WRITE:a.txt:hi", vec![])
+            .await
+            .unwrap();
+        assert_eq!(record.role, "builder", "at {used}%");
+        assert!(!drain(&mut f.events)
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::WorkerRouted { .. })));
+    }
 }

@@ -179,6 +179,62 @@ impl Harness {
         }
     }
 
+    /// Send a worker to its role's fallback when the role's subscription is nearly spent
+    /// and the fallback clearly has more room. See [`crate::allowance`].
+    async fn route_by_allowance(&self, worker_id: &str, role_name: String) -> String {
+        use crate::allowance;
+        let (role, fallback, shift_at) = {
+            let registry = self.registry.read().await;
+            let Some(role) = registry.roles.get(&role_name).cloned() else {
+                return role_name;
+            };
+            let fallback = role
+                .fallback_role
+                .as_ref()
+                .and_then(|name| registry.roles.get(name).map(|r| (name.clone(), r.clone())));
+            (role, fallback, registry.limits.shift_at_window_percent)
+        };
+        let Some((fallback_name, fallback)) = fallback else {
+            return role_name;
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let used = |meter: &allowance::Meter| {
+            let provider = match meter {
+                allowance::Meter::Subscription(p) => Some(*p),
+                _ => None,
+            };
+            async move {
+                match provider {
+                    Some(p) => self
+                        .provider_windows(p)
+                        .await
+                        .and_then(|w| allowance::five_hour_used(&w, now)),
+                    None => None,
+                }
+            }
+        };
+        let (from, to) = (allowance::meter(&role), allowance::meter(&fallback));
+        if !matches!(from, allowance::Meter::Subscription(_)) || shift_at == 0 {
+            return role_name;
+        }
+        let from_used = used(&from).await;
+        let to_used = used(&to).await;
+        match allowance::shift(&from, from_used, &to, to_used, shift_at) {
+            Some(reason) => {
+                tracing::info!("{role_name} → {fallback_name}: {reason}");
+                self.record(HarnessEvent::WorkerRouted {
+                    worker_id: worker_id.to_string(),
+                    from: role_name,
+                    to: fallback_name.clone(),
+                    reason,
+                })
+                .await;
+                fallback_name
+            }
+            None => role_name,
+        }
+    }
+
     /// Run one worker to completion.
     ///
     /// Never held for the usage window: the caller is waiting on the answer, and a tool
@@ -235,6 +291,7 @@ impl Harness {
         may_hold: bool,
     ) -> Result<WorkerRecord> {
         let role_name = self.resolve_role(requested_role).await?;
+        let role_name = self.route_by_allowance(&worker_id, role_name).await;
         self.check_budget().await?;
         // Cloned out of the lock: the worker runs for minutes and must not hold it.
         let role = self.registry.read().await.get(&role_name)?.clone();
