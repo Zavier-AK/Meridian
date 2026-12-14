@@ -2,8 +2,10 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 python3 -m unittest -q 2>&1
-timeout 5 python3 - <<'PY'
-import random, time
+# macOS has no `timeout`, so the time limit lives in Python itself.
+python3 - <<'PY'
+import random, signal, time
+signal.alarm(5)  # a quadratic dedupe never finishes; fail instead of hanging
 from process import dedupe
 assert dedupe(["b", "a", "b", "c", "a"]) == ["b", "a", "c"]
 assert dedupe([1, 1.0, True]) == [1]  # equal values are duplicates, as before
