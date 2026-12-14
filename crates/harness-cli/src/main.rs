@@ -389,7 +389,9 @@ fn render(event: &HarnessEvent, streaming: &mut bool) {
                 check.name, check.status, check.summary
             );
         }
-        HarnessEvent::VerificationFinished { worker_id, report } => {
+        HarnessEvent::VerificationFinished {
+            worker_id, report, ..
+        } => {
             end_stream(streaming);
             println!(
                 "  ◆ {worker_id}: {} risk{}{}",

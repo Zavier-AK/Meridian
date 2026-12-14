@@ -497,7 +497,10 @@ impl Harness {
                         findings.join("\n- ")
                     }
                 );
-                if let Err(err) = self.revise_with(&worker_id, feedback).await {
+                if let Err(err) = self
+                    .revise_with(&worker_id, feedback, RevisedBy::Checks)
+                    .await
+                {
                     report.tasks[index].state = TaskState::NeedsYou;
                     report.tasks[index]
                         .findings

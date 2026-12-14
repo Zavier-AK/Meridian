@@ -1014,6 +1014,7 @@ async fn verification_of(
             HarnessEvent::VerificationFinished {
                 worker_id: id,
                 report,
+                ..
             } if id == worker_id => Some(report.clone()),
             _ => None,
         };
@@ -1090,7 +1091,11 @@ async fn commands_run_against_exactly_what_would_be_merged() {
 
 #[tokio::test]
 async fn a_failing_command_makes_the_merge_high_risk_and_says_why() {
-    let mut f = fixture_with(&with_verify("commands = [\"echo 2 tests failed; exit 1\"]")).await;
+    // No automatic rounds: this is what the person sees when a failure is left to them.
+    let mut f = fixture_with(&with_verify(
+        "commands = [\"echo 2 tests failed; exit 1\"]\nfix_rounds = 0",
+    ))
+    .await;
     let record = f
         .harness
         .delegate("local_builder", "WRITE:notes.md:hello", vec![])
@@ -1366,6 +1371,11 @@ fn passing_verify() -> String {
     with_verify("commands = [\"true\"]")
 }
 
+/// Passing checks, with failures left for the person to send back rather than the checks.
+fn person_fixes_it() -> String {
+    with_verify("commands = [\"true\"]\nfix_rounds = 0")
+}
+
 #[tokio::test]
 async fn land_safe_lands_a_verified_low_risk_change_by_itself() {
     let mut f = fixture_with(&passing_verify()).await;
@@ -1417,7 +1427,7 @@ async fn nothing_lands_by_itself_that_should_wait() {
         // A failed check.
         (
             Autonomy::LandMost,
-            with_verify("commands = [\"false\"]"),
+            with_verify("commands = [\"false\"]\nfix_rounds = 0"),
             "WRITE:notes.md:x",
         ),
         // Medium risk (code without tests) is above Land safe's ceiling.
@@ -2498,7 +2508,7 @@ async fn a_failed_step_can_be_retried_and_the_next_step_hears_what_it_did() {
 
 #[tokio::test]
 async fn sending_back_a_change_that_conflicts_resolves_it_against_the_checkout() {
-    let mut f = fixture_with(&passing_verify()).await;
+    let mut f = fixture_with(&person_fixes_it()).await;
     let record = f
         .harness
         .delegate("local_builder", "WRITE:README.md:from the worker", vec![])
@@ -2535,7 +2545,7 @@ async fn sending_back_a_change_that_conflicts_resolves_it_against_the_checkout()
 
 #[tokio::test]
 async fn conflict_markers_left_behind_are_backed_out_not_landed() {
-    let mut f = fixture_with(&passing_verify()).await;
+    let mut f = fixture_with(&person_fixes_it()).await;
     let record = f
         .harness
         .delegate("local_builder", "WRITE:README.md:from the worker", vec![])
@@ -3042,4 +3052,125 @@ async fn a_head_conversation_too_large_to_carry_starts_fresh_with_a_recap() {
     assert!(recap.contains("You have shop open."), "{recap}");
     assert_eq!(harness.resumable_backend_session().await.unwrap(), None);
     assert!(!harness.head_needs_fresh_start().await);
+}
+
+// ------------------------------------------------------------- automatic fix rounds
+
+/// Events until the worker's `n`th verification finishes.
+async fn nth_verification(
+    f: &mut Fixture,
+    worker_id: &str,
+    n: usize,
+) -> (Vec<HarnessEvent>, VerificationReport) {
+    let mut all = Vec::new();
+    for _ in 0..n {
+        let (seen, report) = verification_of(f, worker_id).await;
+        all.extend(seen);
+        if all
+            .iter()
+            .filter(|e| matches!(e, HarnessEvent::VerificationFinished { .. }))
+            .count()
+            == n
+        {
+            return (all, report);
+        }
+    }
+    unreachable!()
+}
+
+#[tokio::test]
+async fn a_failed_check_goes_back_to_the_worker_before_the_person_sees_it() {
+    // Fails the first time (only marks that it tried), passes once sent back.
+    let mut f = fixture_with(&with_verify("commands = [\"test -f ok.txt\"]")).await;
+    let record = f
+        .harness
+        .delegate(
+            "local_builder",
+            "MOCK-SH:if [ -f tried ]; then echo ok > ok.txt; else touch tried; fi",
+            vec![],
+        )
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+
+    let (events, report) = nth_verification(&mut f, &record.id, 2).await;
+    let revising: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::WorkerRevising {
+                by,
+                feedback,
+                revision,
+                ..
+            } => Some((*by, feedback.clone(), *revision)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(revising.len(), 1, "{revising:?}");
+    let (by, feedback, revision) = &revising[0];
+    assert_eq!(*by, harness_core::event::RevisedBy::Checks);
+    assert_eq!(*revision, 1);
+    assert!(feedback.contains("`test -f ok.txt`"), "{feedback}");
+    assert!(feedback.contains("round 1 of 2"), "{feedback}");
+
+    assert!(report.verified);
+    assert_eq!(report.risk, Risk::Low, "{:?}", report.reasons);
+    assert_eq!(f.harness.auto_fix_rounds(&record.id).await, 1);
+    assert!(!f.harness.auto_fixing(&record.id).await);
+    // Waiting for the person now, fixed.
+    f.harness.approve_merge(&record.id).await.unwrap();
+    assert!(f.root.join("ok.txt").exists());
+}
+
+#[tokio::test]
+async fn automatic_rounds_stop_at_the_limit_and_say_so() {
+    let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]\nfix_rounds = 1")).await;
+    let record = f
+        .harness
+        .delegate("local_builder", "MOCK-SH:echo x >> a.txt", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+
+    let (_, report) = nth_verification(&mut f, &record.id, 2).await;
+    assert_eq!(report.risk, Risk::High);
+    assert!(
+        report.reasons[0].contains("sent back 1 time automatically"),
+        "{:?}",
+        report.reasons
+    );
+    // No third pass: it waits for the person.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!drain(&mut f.events)
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::WorkerRevising { .. })));
+    assert_eq!(f.harness.auto_fix_rounds(&record.id).await, 1);
+    // The head agent may still send it back itself.
+    f.harness
+        .revise_from_head(&record.id, "try a different approach")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn with_no_fix_rounds_a_failure_goes_straight_to_the_person() {
+    let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]\nfix_rounds = 0")).await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:a.txt:one", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert!(!report.reasons[0].contains("automatically"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!drain(&mut f.events)
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::WorkerRevising { .. })));
+    assert!(f
+        .harness
+        .verification_line(&record.id)
+        .await
+        .unwrap()
+        .starts_with("high risk"));
 }

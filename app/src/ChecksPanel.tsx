@@ -7,6 +7,7 @@ type Checks = {
   reviewer: string | null;
   escalate_to: string | null;
   timeout_secs: number;
+  fix_rounds: number;
   max_parallel_workers: number;
   worker_timeout_mins: number;
   budget_tokens_5h: number | null;
@@ -125,6 +126,16 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             min={1}
             value={draft.timeout_secs}
             onChange={(event) => update({ timeout_secs: Math.max(1, Number(event.target.value) || 1) })}
+          />
+        </label>
+        <label title="A change whose checks fail goes back to its worker with what failed, this many times, before it reaches you. 0 shows every failure to you as it is.">
+          Fix rounds
+          <input
+            type="number"
+            min={0}
+            max={5}
+            value={draft.fix_rounds}
+            onChange={(event) => update({ fix_rounds: Math.min(5, Math.max(0, Number(event.target.value) || 0)) })}
           />
         </label>
       </div>

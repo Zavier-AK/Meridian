@@ -34,6 +34,17 @@ impl Usage {
     }
 }
 
+/// Who sent a finished change back for another pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RevisedBy {
+    #[default]
+    Person,
+    Head,
+    /// Its checks failed and Meridian sent it back before anyone saw it.
+    Checks,
+}
+
 /// Lifecycle of a delegated worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -155,6 +166,9 @@ pub enum HarnessEvent {
         revision: u32,
         /// The message it was given.
         feedback: String,
+        /// Who sent it back: the person, the head agent, or Meridian's own checks.
+        #[serde(default)]
+        by: RevisedBy,
     },
     /// A worker's branch was pushed and a pull request opened (or started in the browser).
     PullRequestOpened {
@@ -247,6 +261,10 @@ pub enum HarnessEvent {
     VerificationFinished {
         worker_id: String,
         report: crate::verify::VerificationReport,
+        /// It failed in a way its worker can fix, and is going straight back to it (see
+        /// `WorkerRevising` with `by: checks`): nobody needs to act on this report.
+        #[serde(default)]
+        fixing: bool,
     },
     /// The subscription's own account of how much of each limit window is used.
     ///

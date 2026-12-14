@@ -325,11 +325,22 @@ cheapest first:
    and its verdict wins. So a cheap local model can handle the easy majority, and Opus
    is only spent on changes that worried it.
 
+**Failures are fixed before you look.** When a command fails, the change no longer merges
+with your branch, or the reviewer calls it high risk (or makes a high-severity finding),
+the change goes straight back to the same worker with exactly what failed and the
+commands it must pass. It's checked again from scratch when it's done. That happens up to
+`[verify] fix_rounds` times (2 unless you set it, at most 5; also in Settings › Checks),
+and only then does the change reach you, with "sent back 2 times automatically and still
+failing" at the top of its reasons if it never got there. A reviewer's medium worries and
+the free signals are left to you, since chasing taste never ends. Under **Ask**, nothing
+goes back on its own.
+
 The card leads with a **low / medium / high** badge and the reasons for it. **A change
 nothing actually checked is marked *unverified*, never low risk.** The same summary
 reaches the head agent through `check_workers` and `collect`. When a check actually
-*fails*, the app sends the head agent a one-line note so it can delegate a fix while you
-haven't looked yet. Checks run one at a time, since tests and local models are both
+*fails* and the automatic rounds are used up (or off), the app sends the head agent a
+one-line note so it can send it back with its own view of what to fix, while you haven't
+looked yet. Checks run one at a time, since tests and local models are both
 heavy. You can still merge before they finish; the button says "Merge anyway".
 
 ```toml

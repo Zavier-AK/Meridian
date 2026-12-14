@@ -11,6 +11,7 @@ mod landing;
 mod night_shift;
 mod plans;
 mod revisions;
+mod self_fix;
 mod verification;
 mod watching;
 pub use watching::{HeadDelivery, WatchStatus};
@@ -23,7 +24,7 @@ use tokio::sync::{Mutex, RwLock};
 use uuid::Uuid;
 
 use crate::agents::{self, EventSink, WorkerSpec};
-use crate::event::{DiffStat, HarnessEvent, Usage, WorkerStatus};
+use crate::event::{DiffStat, HarnessEvent, RevisedBy, Usage, WorkerStatus};
 use crate::isolation::Workspaces;
 use crate::roles::{Provider, RoleRegistry};
 use crate::store::Store;
@@ -114,6 +115,9 @@ pub struct Harness {
     night_stop: RwLock<Option<tokio::sync::watch::Sender<bool>>>,
     /// How many times each worker's change was sent back for another pass.
     revisions: RwLock<HashMap<String, u32>>,
+    /// Automatic fix rounds each change has had, and whether one is running now.
+    /// See [`self_fix`].
+    auto_fixes: RwLock<HashMap<String, self_fix::AutoFix>>,
     /// Pull requests opened from workers' branches.
     pull_requests: RwLock<HashMap<String, crate::publish::PullRequest>>,
     /// The other projects, when this is the home folder's engine: the one head agent
@@ -206,6 +210,7 @@ impl Harness {
             night: RwLock::new(None),
             night_stop: RwLock::new(None),
             revisions: RwLock::new(HashMap::new()),
+            auto_fixes: RwLock::new(HashMap::new()),
             pull_requests: RwLock::new(HashMap::new()),
             directory: RwLock::new(None),
             head_context: RwLock::new(None),
