@@ -105,7 +105,20 @@ max_parallel_workers = 4   # more than this wait as queued
 worker_timeout_mins  = 90  # a worker running longer is stopped
 # budget_tokens_5h   = 3000000  # optional: refuse new workers past this in any 5 hours
 # hold_at_window_percent = 90   # edit work waits past this much of the 5-hour window; 0 never holds
+# stall_secs         = 600  # quiet this long (3x while a tool runs): stopped, one more go
+# retry_after_secs   = 30   # pause before retrying a provider failure
 ```
+
+**Stuck workers are caught early.** The 90-minute limit is the last resort. Long before
+it, a supervisor watches every worker's stream: one that shows no sign of progress for
+`stall_secs` (10 minutes; 30 while one of its tools is still running, since a test suite
+is quiet), or that makes the very same call six times in a row, is stopped with what it
+wrote kept. A worker whose provider failed under it (overloaded, a 5xx, a dropped
+connection, but not a rate limit, which sheds to a fallback role instead) is treated
+the same way. Either kind gets **one more go** on its own branch, told what happened and
+to take a different approach; its card says so, and the head agent hears how the second
+go ends. A worker you stopped, one that hit the time limit, or one with no branch
+(readonly) is left as it ended.
 
 **Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
 90% used, a new worker that edits files on that provider doesn't start. It's **held**
