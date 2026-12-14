@@ -1,7 +1,7 @@
 //! Workers and their changes: merges, checks, revisions, pull requests and delegation approvals.
 
-use crate::commands::sessions::{harness_for, key_for};
-use crate::{AppState, Head};
+use crate::commands::sessions::{harness_for, key_for, message_head, HeadMessage};
+use crate::AppState;
 use harness_core::engine::WorkerRecord;
 use harness_core::event::HarnessEvent;
 use serde::Serialize;
@@ -59,23 +59,23 @@ pub(crate) async fn set_autonomy(
     project: Option<String>,
 ) -> Result<harness_core::autonomy::Autonomy, String> {
     let key = key_for(&state, project).await?;
-    let mut projects = state.projects.lock().await;
-    let session = projects
-        .get_mut(&key)
-        .ok_or("no session for that project")?;
+    let projects = state.projects.lock().await;
+    let session = projects.get(&key).ok_or("no session for that project")?;
     if session.harness.autonomy().await == level {
         return Ok(level);
     }
     harness_core::autonomy::save(&session.project_root, level).map_err(|e| e.to_string())?;
     session.harness.set_autonomy(level).await;
-    if let Head::Live(orchestrator) = &mut session.head {
-        let notice = format!(
-            "The person changed how much runs without them: {}.",
-            level.summary()
-        );
-        if let Err(error) = orchestrator.send(&notice).await {
-            tracing::warn!("could not tell the head agent about the autonomy change: {error:#}");
-        }
+    drop(projects);
+    // The one head agent lives in home and works every project, so it is told whichever
+    // project changed (it used to be told only of home's own slider), as Meridian's
+    // notice rather than as words the person typed.
+    let notice = format!(
+        "The person changed how much runs without them: {}.",
+        level.summary()
+    );
+    if let Err(error) = message_head(&state, &key, &notice, HeadMessage::Notify).await {
+        tracing::warn!("could not tell the head agent about the autonomy change: {error}");
     }
     Ok(level)
 }
