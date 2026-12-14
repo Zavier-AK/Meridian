@@ -225,13 +225,33 @@ impl Harness {
             extras: self.extras_snapshot().await,
             resume_session_id: resume,
         };
+        let (timeout_mins, stall_secs) = {
+            let limits = &self.registry.read().await.limits;
+            (limits.worker_timeout_mins, limits.stall_secs)
+        };
         let outcome = if *stopped.borrow() {
             Ok(stopped_outcome())
         } else {
-            tokio::select! {
-                outcome = agents::run_worker(&spec, &self.events) => outcome,
+            // The same rails as a first run: a pass that hangs or loops is stopped, with
+            // what it wrote kept. It is not given yet another go.
+            let (sink, activity, forwarded) = recovery::watched_sink(&self.events);
+            let outcome = tokio::select! {
+                outcome = agents::run_worker(&spec, &sink) => outcome,
                 _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
-            }
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
+                    Ok(timed_out_outcome(timeout_mins))
+                }
+                found = recovery::stalled(activity, std::time::Duration::from_secs(stall_secs)) => {
+                    Ok(agents::RunOutcome {
+                        text: found.describe(),
+                        is_error: true,
+                        ..Default::default()
+                    })
+                }
+            };
+            drop(sink);
+            let _ = forwarded.await;
+            outcome
         };
         self.cancels.write().await.remove(&worker_id);
         let mut outcome = outcome.unwrap_or_else(|err| agents::RunOutcome {

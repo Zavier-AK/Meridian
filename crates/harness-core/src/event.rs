@@ -43,6 +43,8 @@ pub enum RevisedBy {
     Head,
     /// Its checks failed and Meridian sent it back before anyone saw it.
     Checks,
+    /// It stalled, looped, or its provider failed, and Meridian gave it another go.
+    Supervisor,
 }
 
 /// Lifecycle of a delegated worker.

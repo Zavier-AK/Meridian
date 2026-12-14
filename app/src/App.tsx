@@ -2148,7 +2148,9 @@ function reduceChat(
           text:
             event.by === "checks"
               ? `${event.worker_id}'s checks failed, so it went back to fix them before you look (revision ${event.revision}).`
-              : `Sent ${event.worker_id} back for another pass (revision ${event.revision}). Its merge will be proposed again when it's done.`,
+              : event.by === "supervisor"
+                ? `${event.worker_id} stalled or lost its connection, so it's getting one more go on its branch.`
+                : `Sent ${event.worker_id} back for another pass (revision ${event.revision}). Its merge will be proposed again when it's done.`,
         },
       ];
 
@@ -2536,6 +2538,9 @@ function toFlow(
     case "merge_reverted":
       return flow("branch", "Your branch", event.worker_id, name(event.worker_id), "undone", "the merge was undone", event.worker_id);
     case "worker_revising":
+      if (event.by === "supervisor") {
+        return flow("supervisor", "Supervisor", event.worker_id, name(event.worker_id), "revision", "stalled · one more go", event.worker_id);
+      }
       return event.by === "checks"
         ? flow("checks", "Checks", event.worker_id, name(event.worker_id), "revision", `fixing failed checks · revision ${event.revision}`, event.worker_id)
         : event.by === "head"
