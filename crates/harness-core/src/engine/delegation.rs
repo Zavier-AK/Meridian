@@ -266,6 +266,14 @@ impl Harness {
             permit = Arc::clone(&self.worker_slots).acquire_owned() => permit.ok(),
             _ = stopped.wait_for(|stop| *stop) => None,
         };
+        // Stopped while held or queued: it never started, so nothing is prepared for it.
+        // A worktree's setup can take minutes, and would only be thrown away along with an
+        // empty branch left behind.
+        if *stopped.borrow() {
+            return Ok(self
+                .stopped_before_start(&worker_id, &role_name, task)
+                .await);
+        }
         let timeout_mins = self.registry.read().await.limits.worker_timeout_mins;
 
         // Shared-mode workers queue behind each other; say so rather than looking hung.
@@ -462,6 +470,39 @@ impl Harness {
         .await;
 
         Ok(record)
+    }
+
+    /// A worker stopped before it started: cancelled, with nothing to show.
+    async fn stopped_before_start(
+        &self,
+        worker_id: &str,
+        role_name: &str,
+        task: &str,
+    ) -> WorkerRecord {
+        self.cancels.write().await.remove(worker_id);
+        let outcome = stopped_outcome();
+        self.set_status(worker_id, WorkerStatus::Cancelled).await;
+        let record = WorkerRecord {
+            id: worker_id.to_string(),
+            role: role_name.to_string(),
+            status: WorkerStatus::Cancelled,
+            task: task.to_string(),
+            summary: outcome.text.clone(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: true,
+        };
+        self.upsert(record.clone()).await;
+        self.record(HarnessEvent::WorkerFinished {
+            worker_id: worker_id.to_string(),
+            summary: outcome.text,
+            usage: Usage::default(),
+            diff: None,
+            is_error: true,
+        })
+        .await;
+        record
     }
 
     /// Put a worker's finished change in front of the person, as a native subagent's

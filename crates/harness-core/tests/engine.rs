@@ -2464,6 +2464,44 @@ async fn a_change_that_no_longer_merges_fails_its_checks_and_waits() {
     );
 }
 
+/// A worker stopped while it waits for a slot never starts: no worktree is built for it
+/// (setup can be minutes of `npm ci`), and no empty branch is left behind.
+#[tokio::test]
+async fn a_worker_stopped_while_queued_never_builds_a_worktree() {
+    let f = fixture_with(&format!("{ROLES}\n[limits]\nmax_parallel_workers = 1\n")).await;
+    let slow = f
+        .harness
+        .delegate_async("local_builder", "SLOW:a.txt:a", vec![])
+        .await
+        .unwrap();
+    let written = f.root.join(".harness/worktrees").join(&slow).join("a.txt");
+    eventually("the first runs", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
+    let queued = f
+        .harness
+        .delegate_async("local_builder", "WRITE:b.txt:b", vec![])
+        .await
+        .unwrap();
+    // Stopped as soon as it can be: once it is waiting for the slot.
+    eventually("the queued worker accepts a stop", || async {
+        f.harness.cancel_worker(&queued).await
+    })
+    .await;
+    let record = finished(&f, &queued).await;
+    assert_eq!(record.status, WorkerStatus::Cancelled);
+    assert!(record.branch.is_none());
+    let branches = f.harness.workspaces().harness_branches().await.unwrap();
+    assert!(
+        !branches.iter().any(|b| b.ends_with(&queued)),
+        "no branch for work that never started: {branches:?}"
+    );
+    assert!(f.harness.cancel_worker(&slow).await);
+    finished(&f, &slow).await;
+}
+
 #[tokio::test]
 async fn workers_past_the_parallel_limit_wait_their_turn() {
     let f = fixture_with(&format!("{ROLES}\n[limits]\nmax_parallel_workers = 1\n")).await;
