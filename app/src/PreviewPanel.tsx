@@ -163,6 +163,17 @@ export default function PreviewPanel({
     };
   }, [bounds, ensurePreview]);
 
+  // The native preview paints above the page, so it must not outlive the panel: gone
+  // with it (a project closing, the window recovering from an error), it is hidden.
+  useEffect(
+    () => () => {
+      // One still being made hides itself when it lands.
+      shouldShow.current = false;
+      if (created.current) void invoke("set_preview_visible", { visible: false }).catch(() => {});
+    },
+    [],
+  );
+
   async function navigate(nextAddress: string) {
     addressRef.current = nextAddress;
     setAddress(nextAddress);
