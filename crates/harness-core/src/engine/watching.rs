@@ -76,7 +76,7 @@ impl Harness {
                 .map(|(schedule, id)| watch::schedule_finding(schedule, id, now))
                 .collect();
 
-        let due = force || now - state.last_poll >= config.interval_mins as i64 * 60;
+        let due = force || watch::github_due(&config, &state, now);
         if due {
             let look = watch::look_at_github(&root, &config, &state, now).await;
             state.last_poll = now;
@@ -121,6 +121,9 @@ impl Harness {
             match outcome {
                 Ok(hits) => {
                     state.agent_notes.remove(&name);
+                    // The next look picks up from this one's start. A look that failed
+                    // leaves this alone, so its window is looked at again next time.
+                    state.agent_since.insert(name.clone(), now);
                     found.extend(
                         hits.iter()
                             .map(|hit| watch::agent_finding(&agent, hit, now))
@@ -146,6 +149,11 @@ impl Harness {
     ) {
         let ask_everything = self.autonomy().await == crate::autonomy::Autonomy::Ask;
         for mut finding in found {
+            // Found twice in one pass (a watcher that reported an item twice, two
+            // schedules given one name by hand): one finding, started once.
+            if state.has_seen(&finding.id) {
+                continue;
+            }
             if finding.auto && !ask_everything {
                 match self.start_action(&finding).await {
                     Ok(Started::Worker(id)) => {

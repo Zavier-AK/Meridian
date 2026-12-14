@@ -234,25 +234,36 @@ impl Harness {
                 }
             }
 
-            let finished = plan.steps.iter().all(|s| s.state.is_final());
+            let mut finished = plan.steps.iter().all(|s| s.state.is_final());
             if finished {
                 plan.status = PlanStatus::Finished;
             }
             if plan != before {
-                // A person may have stopped the plan while this pass ran; theirs wins.
-                let still_running = {
+                // A person may have stopped the plan while this pass ran; theirs wins. They
+                // may also have retried a step: a step changed under this pass keeps their
+                // change rather than this pass's stale copy of it.
+                let merged = {
                     let mut plans = self.plans.write().await;
                     match plans.get_mut(&plan_id) {
                         Some(current) if current.status == PlanStatus::Running => {
-                            *current = plan.clone();
-                            true
+                            for (index, step) in plan.steps.iter().enumerate() {
+                                if current.steps.get(index) == before.steps.get(index) {
+                                    current.steps[index] = step.clone();
+                                }
+                            }
+                            finished = current.steps.iter().all(|s| s.state.is_final());
+                            if finished {
+                                current.status = PlanStatus::Finished;
+                            }
+                            Some(current.clone())
                         }
-                        _ => false,
+                        _ => None,
                     }
                 };
-                if !still_running {
+                let Some(merged) = merged else {
                     return;
-                }
+                };
+                plan = merged;
                 self.record(HarnessEvent::PlanUpdated { plan: plan.clone() })
                     .await;
             }

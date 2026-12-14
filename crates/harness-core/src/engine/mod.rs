@@ -101,6 +101,8 @@ pub struct Harness {
     /// isn't waiting for them: ones the person approved, and ones started in the
     /// background with `delegate_async`.
     approved: RwLock<std::collections::HashSet<String>>,
+    /// Proposed merges being landed right now, so two landings of one can't both merge.
+    landing: Mutex<std::collections::HashSet<String>>,
     /// Merges that landed, with their merge commit, so a landing can be undone.
     landed: RwLock<HashMap<String, Landed>>,
     /// Each worker's spoken number, in the order they started. See `WorkerSpawned`.
@@ -199,6 +201,7 @@ impl Harness {
             autonomy: RwLock::new(Default::default()),
             approvals: RwLock::new(HashMap::new()),
             approved: RwLock::new(Default::default()),
+            landing: Mutex::new(Default::default()),
             landed: RwLock::new(HashMap::new()),
             worker_numbers: RwLock::new(HashMap::new()),
             discarded: RwLock::new(Default::default()),
@@ -586,4 +589,170 @@ fn now_secs() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawned(id: &str) -> HarnessEvent {
+        HarnessEvent::WorkerSpawned {
+            worker_id: id.into(),
+            role: "builder".into(),
+            provider: "mock".into(),
+            model: None,
+            isolation: "worktree".into(),
+            cwd: String::new(),
+            number: 1,
+            task: "Add export".into(),
+        }
+    }
+
+    fn finished(id: &str, is_error: bool) -> HarnessEvent {
+        HarnessEvent::WorkerFinished {
+            worker_id: id.into(),
+            summary: "did it".into(),
+            usage: Usage::default(),
+            diff: None,
+            is_error,
+        }
+    }
+
+    fn status(id: &str, status: WorkerStatus) -> HarnessEvent {
+        HarnessEvent::WorkerStatusChanged {
+            worker_id: id.into(),
+            status,
+        }
+    }
+
+    #[test]
+    fn a_worker_with_no_story_is_not_restored() {
+        assert!(restored_record("w-1", "harness/w-1", &[]).is_none());
+        assert!(restored_record("w-1", "harness/w-1", &[finished("w-1", false)]).is_none());
+    }
+
+    #[test]
+    fn a_restored_worker_ends_as_its_story_did() {
+        let done = restored_record(
+            "w-1",
+            "harness/w-1",
+            &[
+                spawned("w-1"),
+                status("w-1", WorkerStatus::Running),
+                finished("w-1", false),
+            ],
+        )
+        .unwrap();
+        assert_eq!(done.status, WorkerStatus::Done);
+        assert_eq!(
+            (done.role.as_str(), done.task.as_str()),
+            ("builder", "Add export")
+        );
+        assert_eq!(done.branch.as_deref(), Some("harness/w-1"));
+        assert!(!done.is_error);
+
+        let failed = restored_record(
+            "w-1",
+            "harness/w-1",
+            &[spawned("w-1"), finished("w-1", true)],
+        )
+        .unwrap();
+        assert_eq!(failed.status, WorkerStatus::Failed);
+
+        let stopped = restored_record(
+            "w-1",
+            "harness/w-1",
+            &[
+                spawned("w-1"),
+                status("w-1", WorkerStatus::Cancelled),
+                finished("w-1", true),
+            ],
+        )
+        .unwrap();
+        assert_eq!(stopped.status, WorkerStatus::Cancelled);
+    }
+
+    #[test]
+    fn a_worker_cut_off_by_the_app_closing_is_restored_as_failed_with_why() {
+        let record = restored_record(
+            "w-1",
+            "harness/w-1",
+            &[spawned("w-1"), status("w-1", WorkerStatus::Running)],
+        )
+        .unwrap();
+        assert_eq!(record.status, WorkerStatus::Failed);
+        assert!(record.is_error);
+        assert!(
+            record.summary.contains("closed before"),
+            "{}",
+            record.summary
+        );
+    }
+
+    #[test]
+    fn a_worker_sent_back_after_a_stop_is_restored_by_how_its_last_pass_ended() {
+        // Stopped, then revised: the revision's pass finished cleanly.
+        let record = restored_record(
+            "w-1",
+            "harness/w-1",
+            &[
+                spawned("w-1"),
+                status("w-1", WorkerStatus::Cancelled),
+                finished("w-1", true),
+                status("w-1", WorkerStatus::Preparing),
+                status("w-1", WorkerStatus::Running),
+                finished("w-1", false),
+            ],
+        )
+        .unwrap();
+        assert_eq!(record.status, WorkerStatus::Done);
+    }
+
+    #[test]
+    fn a_transcript_keeps_what_a_tool_call_was_for_and_cuts_long_text() {
+        let call = HarnessEvent::ToolCall {
+            run_id: "r".into(),
+            tool_use_id: "t".into(),
+            name: "Write".into(),
+            input: serde_json::json!({
+                "file_path": "src/lib.rs",
+                "content": "x".repeat(10_000),
+                "command": "é".repeat(500),
+                "count": 3,
+            }),
+        };
+        let HarnessEvent::ToolCall { input, .. } = trim_for_transcript(&call) else {
+            panic!("still a tool call");
+        };
+        let fields = input.as_object().unwrap();
+        assert_eq!(fields["file_path"], "src/lib.rs");
+        assert!(
+            !fields.contains_key("content"),
+            "the file's body isn't kept"
+        );
+        assert!(
+            !fields.contains_key("count"),
+            "only text fields that say what it was for"
+        );
+        assert_eq!(fields["command"].as_str().unwrap().chars().count(), 300);
+
+        // Cut by characters, never inside one.
+        let long = HarnessEvent::AssistantText {
+            run_id: "r".into(),
+            text: "ü".repeat(5_000),
+            partial: false,
+        };
+        let HarnessEvent::AssistantText { text, .. } = trim_for_transcript(&long) else {
+            panic!("still text");
+        };
+        assert_eq!(text.chars().count(), 4_001);
+        assert!(text.ends_with('…'));
+
+        let short = HarnessEvent::AssistantText {
+            run_id: "r".into(),
+            text: "fine".into(),
+            partial: true,
+        };
+        assert_eq!(trim_for_transcript(&short), short);
+    }
 }
