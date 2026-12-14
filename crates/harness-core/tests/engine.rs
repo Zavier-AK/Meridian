@@ -3450,3 +3450,78 @@ async fn fix_rounds_stop_when_the_fixes_balloon_the_change() {
         .any(|e| matches!(e, HarnessEvent::WorkerRevising { .. })));
     assert_eq!(f.harness.auto_fix_rounds(&record.id).await, 1);
 }
+
+// ------------------------------------------------------------------- proof
+
+/// A stand-in for Chrome: writes a tiny PNG wherever `--screenshot=` asks.
+fn fake_browser(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-chrome");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n0000' > \"${a#--screenshot=}\";; esac; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn a_front_end_change_comes_with_screenshots_before_and_after() {
+    let browser_dir = tempfile::tempdir().unwrap();
+    std::env::set_var("MERIDIAN_CHROME", fake_browser(browser_dir.path()));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut f = fixture_with(&format!(
+        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 -m http.server {{port}} --bind 127.0.0.1\"\nport = {port}\nready_secs = 20\n"
+    ))
+    .await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:index.html:<h1>hi</h1>", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    let proof = report
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::Proof)
+        .expect("a screenshots check");
+    assert_eq!(proof.status, CheckStatus::Passed, "{proof:?}");
+    assert_eq!(proof.summary, "1 page before and after");
+    let whens: Vec<&str> = report.shots.iter().map(|s| s.when.as_str()).collect();
+    assert_eq!(whens, ["before", "after"]);
+    for shot in &report.shots {
+        assert!(std::path::Path::new(&shot.path).is_file(), "{shot:?}");
+        assert!(shot.path.contains(".harness/screenshots"));
+    }
+    // Proof is evidence, not a verdict: nothing else ran, so it is still unverified.
+    assert!(!report.verified);
+    // The before checkout is gone.
+    assert!(!f
+        .root
+        .join(".harness/worktrees")
+        .join(format!("{}-before", record.id))
+        .exists());
+}
+
+#[tokio::test]
+async fn an_engine_only_change_takes_no_screenshots() {
+    let mut f = fixture_with(&format!(
+        "{ROLES}\n[verify]\ncommands = [\"true\"]\nfix_rounds = 0\n[verify.preview]\nserve = \"sleep 30\"\n"
+    ))
+    .await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:src/lib.rs:fn a() {}", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert!(!report.checks.iter().any(|c| c.kind == CheckKind::Proof));
+    assert!(report.shots.is_empty());
+}

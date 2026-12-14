@@ -145,6 +145,7 @@ mod tests {
             checks,
             rigor: None,
             rigor_reason: None,
+            shots: Vec::new(),
         }
     }
 

@@ -321,7 +321,7 @@ export type VerifyFinding = {
 };
 
 export type VerifyCheck = {
-  kind: "signals" | "command" | "review";
+  kind: "signals" | "command" | "review" | "proof";
   name: string;
   status: "passed" | "failed" | "skipped" | "error";
   summary: string;
@@ -340,7 +340,11 @@ export type VerificationReport = {
   /** How hard it was checked, and why that level. */
   rigor?: "quick" | "standard" | "thorough";
   rigor_reason?: string;
+  /** Screenshots of the running app, before and after the change. */
+  shots?: ProofShot[];
 };
+
+export type ProofShot = { page: string; when: "before" | "after"; path: string; note?: string };
 
 export type Verification =
   | { state: "running"; checks: VerifyCheck[] }

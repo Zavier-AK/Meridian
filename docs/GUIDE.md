@@ -381,6 +381,22 @@ reviewer    = "tester"      # cheap first pass
 escalate_to = "architect"   # only when the first pass is worried
 ```
 
+**A front-end change comes with pictures.** Tell the checks how to serve your app and a
+change that touches its front end (styles, components, templates, `public/`) is shown
+running: the app is started in the checkout of exactly what would land, each page you list
+is screenshotted, and the same is done on your branch as it is now. The card shows them
+side by side as *before* and *after*; click one to see it full size. Screenshots use the
+Chrome you already have and only ever open `localhost`. They're evidence, not a verdict:
+a page that won't load says so on the card but doesn't change the risk level, and with no
+Chrome the step is skipped.
+
+```toml
+[verify.preview]
+serve = "npm run dev -- --port {port}"   # runs in the foreground; {port} is filled in
+pages = ["/", "/settings"]               # up to 6
+# port = 4319, ready_secs = 90, before = true, width = 1280, height = 800
+```
+
 ## Sending work back, and pull requests
 
 A finished change doesn't have to be all or nothing. In the review drawer:

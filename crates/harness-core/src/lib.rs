@@ -31,6 +31,7 @@ pub mod orchestrator;
 pub mod permissions;
 pub mod plan;
 pub mod plugins;
+pub mod proof;
 pub mod publish;
 pub mod quota;
 pub mod revise;
