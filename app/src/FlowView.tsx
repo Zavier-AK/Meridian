@@ -67,6 +67,7 @@ const KIND_LABEL: Record<Flow["kind"], string> = {
 };
 
 const ITEM_ROLE: Record<InboxItem["kind"], string> = {
+  digest: "head",
   ask: "head",
   approve: "builder",
   watch: "watcher",
@@ -211,7 +212,8 @@ export default function FlowView({ workers, flows, items, projects, homeRoot, he
     }
     // What waits without a worker behind it: the head agent's asks, watcher finds, plans.
     for (const item of items) {
-      if (item.workerId) continue;
+      // The summary of what happened is about everything, not a place on the map.
+      if (item.workerId || item.kind === "digest") continue;
       const root = item.project ?? homeRoot ?? "";
       add(root, { id: item.key, role: ITEM_ROLE[item.kind], label: clip(item.title, 34), state: "waiting", item, fresh: false });
     }

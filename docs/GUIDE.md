@@ -1103,6 +1103,11 @@ rather than looking done.
   the head agent asking to do something, delegations to approve, changes to review, a plan
   to run, what a [watcher](#watchers) found, work held for the usage window, a night shift's
   report. It's sorted for triage.
+  **While you were away.** When Meridian has been out of focus for 10 minutes or more and
+  did things on its own meanwhile, the inbox opens with one card saying what: changes
+  that landed by themselves, failed checks sent back and fixed, stuck workers restarted,
+  work a watcher started or found, and anything that still needs you (listed first). One
+  line per change, however many rounds it took. **Got it** clears it.
   Whatever blocks an agent comes first, then changes that need judgment (high risk,
   unverified or a failed check), then medium risk, then low-risk verified changes, and
   changes still being checked come last. When two or more changes are low risk, verified
