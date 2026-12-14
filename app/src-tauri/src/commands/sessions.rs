@@ -147,7 +147,11 @@ pub(crate) async fn open_session(
         tx,
     ));
     load_extras(&harness).await;
-    // Work an earlier run left on its branches comes back to the rail and the reviews.
+    // Before restoring: queued work that comes back may start at once, and should start
+    // with the notes it would have had.
+    harness.set_notes(settings::load().notes.notes()).await;
+    // Work an earlier run left on its branches comes back to the rail and the reviews,
+    // queued and held work is queued again, and a plan that was running comes back paused.
     match harness.restore().await {
         Ok(0) => {}
         Ok(n) => tracing::info!("restored {n} worker(s) from earlier sessions"),
@@ -161,7 +165,6 @@ pub(crate) async fn open_session(
         }
         Err(error) => tracing::warn!("could not tidy old branches: {error:#}"),
     }
-    harness.set_notes(settings::load().notes.notes()).await;
     harness
         .set_autonomy(harness_core::autonomy::load(&project))
         .await;
@@ -710,6 +713,9 @@ async fn shut_project(state: &AppState, key: &str) -> Result<(), String> {
     // A night shift is not left running where nobody can see or stop it. What it kept
     // stays on its branch.
     session.harness.stop_night().await;
+    // Queued and held work stops waiting here and is picked up again the next time the
+    // project opens, rather than starting unseen in a project that is no longer open.
+    session.harness.close();
     let shut = match std::mem::replace(&mut session.head, Head::Suspended) {
         Head::Live(orchestrator) => orchestrator.shutdown().await.map_err(|e| format!("{e:#}")),
         Head::Suspended => Ok(()),

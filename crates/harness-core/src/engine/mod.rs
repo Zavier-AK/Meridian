@@ -127,6 +127,13 @@ pub struct Harness {
     /// Whether the head agent is on a turn: something was sent it and its turn hasn't
     /// finished. Its conversation is never swapped out from under a turn.
     head_busy: std::sync::atomic::AtomicBool,
+    /// Set when the project is closed. Work not yet started stops waiting and is left to
+    /// the next open of the project, which queues it again from the event log; work
+    /// already running carries on.
+    closed: tokio::sync::watch::Sender<bool>,
+    /// Holds an earlier run left in place, with their reason and when they end: a held
+    /// worker that comes back stays held until then, or until the person releases it.
+    restored_holds: RwLock<HashMap<String, (String, i64)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +223,20 @@ impl Harness {
             directory: RwLock::new(None),
             head_context: RwLock::new(None),
             head_busy: std::sync::atomic::AtomicBool::new(false),
+            closed: tokio::sync::watch::channel(false).0,
+            restored_holds: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// The project is being closed. Queued and held work stops waiting without being
+    /// marked as anything — the next open queues it again — and plans stop moving;
+    /// workers already running carry on to the end.
+    pub fn close(&self) {
+        self.closed.send_replace(true);
+    }
+
+    pub fn is_closed(&self) -> bool {
+        *self.closed.borrow()
     }
 
     /// Give this engine's head agent the other projects to work in.

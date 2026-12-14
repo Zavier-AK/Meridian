@@ -8,7 +8,7 @@
 //! | 1     | Reporting task states it never checked          | `c1_*`: worker list, snapshot and plan steps follow what really happened; a reopened engine reports the same |
 //! | 2     | Leaving capacity idle                           | `c2_*`: a freed slot is taken at once; the limit is kept but filled; held or failed work doesn't sit on a slot |
 //! | 3     | Rate-limit retries with no stop                 | `c3_*`: a released hold isn't held again; a rate-limited failure isn't retried by itself; shedding is one hop and lifts |
-//! | 4     | Queued work lost on restart                     | `c4_*`: reviews, findings, approvals waiting and draft plans come back after a reopen |
+//! | 4     | Queued work lost on restart                     | `c4_*`: reviews, findings, approvals waiting, queued and held workers and draft plans come back after a reopen |
 //! | 5     | Stale cards left open                           | `c5_*`: landed, rejected, declined, stopped, started and dismissed items leave, and stay gone after a reopen |
 //! | 6     | Asking for clicks a standing rule already covers | `c6_*`: an "always" rule starts the next head agent approved; the dial off Ask asks nothing |
 //! | 7     | Agreed rules never saved                        | `c7_*`: autonomy, role assignments, role tools, permission rules and trust persist |
@@ -805,11 +805,10 @@ async fn c4_a_draft_plan_survives_a_restart() {
     .await;
 }
 
-/// Work that was queued or held for the usage window when the app closed has nothing on
-/// disk to come back from: no branch, no run. It should at least come back as something
-/// the person can see and start again.
+/// Work that was queued for a slot, or held for the usage window, when the app closed
+/// comes back as it was: the queued one queued (and it runs once there is room), the held
+/// one held with its reason, until the window resets or the person starts it.
 #[tokio::test]
-#[ignore = "gap: a worker queued for a slot leaves no durable record before it spawns, and a held one only a WorkerHeld event; restore() rebuilds workers from branches alone, so both vanish on restart. Bringing them back (as work awaiting approval, say) is a behaviour decision, not a minimal fix"]
 async fn c4_queued_and_held_workers_survive_a_restart() {
     let p = Project::new(&with_parallel(1)).await;
     let (queued, held) = {
@@ -828,11 +827,101 @@ async fn c4_queued_and_held_workers_survive_a_restart() {
             status_of(&h, &held).await == Some(WorkerStatus::Held)
         })
         .await;
+        assert_eq!(status_of(&h, &queued).await, Some(WorkerStatus::Queued));
+        h.close();
         (queued, held)
     };
+
     let h = p.open("s2").await;
-    assert!(h.worker(&queued).await.is_some(), "queued work is lost");
-    assert!(h.worker(&held).await.is_some(), "held work is lost");
+    // The held one is held again, saying why, and the snapshot a window replays says so.
+    let back = h.worker(&held).await.expect("held work is lost");
+    assert_eq!(back.status, WorkerStatus::Held);
+    assert_eq!(
+        (back.role.as_str(), back.task.as_str()),
+        ("builder", "WRITE:h.txt:h")
+    );
+    eventually("the hold is announced again", || async {
+        h.snapshot_events().await.iter().any(|e| {
+            matches!(e, HarnessEvent::WorkerHeld { worker_id, reason, .. }
+                if *worker_id == held && reason.contains("94%"))
+        })
+    })
+    .await;
+
+    // The queued one had room this time, and ran: exactly the task that was asked for.
+    let record = finished(&h, &queued).await;
+    assert_eq!(record.status, WorkerStatus::Done, "{}", record.summary);
+    assert_eq!(record.task, "WRITE:q.txt:q");
+    assert_eq!(record.diff.unwrap().files, ["q.txt"]);
+    assert_eq!(status_of(&h, &held).await, Some(WorkerStatus::Held));
+
+    // Stopping the held one works as it always has, and nothing comes back a third time.
+    assert_eq!(stop(&h, &held).await.status, WorkerStatus::Cancelled);
+    h.close();
+    let again = p.open("s3").await;
+    assert!(
+        again.worker(&held).await.is_none(),
+        "a stopped hold stays gone"
+    );
+    assert_eq!(status_of(&again, &queued).await, Some(WorkerStatus::Done));
+}
+
+/// Queued work the person stopped before the app closed stays stopped: it isn't queued
+/// again on reopening.
+#[tokio::test]
+async fn c4_a_queued_worker_stopped_before_a_restart_stays_gone() {
+    let p = Project::new(&with_parallel(1)).await;
+    let queued = {
+        let h = p.open("s1").await;
+        start_slow(&p, &h, "slow.txt").await;
+        let queued = h
+            .delegate_async("local_builder", "WRITE:q.txt:q", vec![])
+            .await
+            .unwrap();
+        assert_eq!(stop(&h, &queued).await.status, WorkerStatus::Cancelled);
+        h.close();
+        queued
+    };
+
+    let h = p.open("s2").await;
+    assert!(h.worker(&queued).await.is_none(), "{:?}", h.workers().await);
+    assert!(!p.worktree_file(&queued, "q.txt").exists());
+}
+
+/// A worker held when the app closed can still be started by hand after reopening; it
+/// then queues for a slot like any other.
+#[tokio::test]
+async fn c4_a_held_worker_can_be_released_after_a_restart() {
+    let p = Project::new(&with_parallel(1)).await;
+    let held = {
+        let h = p.open("s1").await;
+        nearly_spent_window(&h).await;
+        let held = h.delegate_async("builder", "say hi", vec![]).await.unwrap();
+        eventually("held", || async {
+            status_of(&h, &held).await == Some(WorkerStatus::Held)
+        })
+        .await;
+        h.close();
+        held
+    };
+
+    let h = p.open("s2").await;
+    // Fill the only slot, so the released worker waits for it rather than starting a
+    // real `claude`.
+    let slow = start_slow(&p, &h, "slow.txt").await;
+    assert_eq!(status_of(&h, &held).await, Some(WorkerStatus::Held));
+    eventually("the hold can be released", || async {
+        h.release_hold(&held).await
+    })
+    .await;
+    eventually("the released worker queues for a slot", || async {
+        status_of(&h, &held).await == Some(WorkerStatus::Queued)
+    })
+    .await;
+    assert!(!h.release_hold(&held).await, "no longer held");
+
+    assert_eq!(stop(&h, &held).await.status, WorkerStatus::Cancelled);
+    stop(&h, &slow).await;
 }
 
 /// A plan that was running when the app closed: its unstarted steps are lost with it.
