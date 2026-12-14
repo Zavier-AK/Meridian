@@ -344,7 +344,9 @@ fn http(addr: &str, request: &str) -> (u16, String) {
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .unwrap();
-    stream.write_all(request.as_bytes()).unwrap();
+    // A server may answer and hang up before reading an oversized body, so
+    // a broken pipe here is an answer, not a test failure.
+    let _ = stream.write_all(request.as_bytes());
     let mut response = String::new();
     let _ = stream.read_to_string(&mut response);
     let code = response
