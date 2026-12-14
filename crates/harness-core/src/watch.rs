@@ -28,6 +28,20 @@ const LOG_TAIL_LINES: usize = 60;
 const LOG_TAIL_CHARS: usize = 4_000;
 /// A schedule missed while the app was closed still runs, if it's this recent.
 const CATCH_UP_SECS: i64 = 12 * 60 * 60;
+const DAY_SECS: i64 = 24 * 60 * 60;
+/// The furthest back an agent watcher's look reaches, however long it has been failing.
+const MAX_LOOK_BACK_SECS: i64 = 3 * DAY_SECS;
+
+/// Minutes as seconds, without overflowing on a value typed by hand into the JSON.
+fn secs(mins: u64) -> i64 {
+    i64::try_from(mins).unwrap_or(i64::MAX).saturating_mul(60)
+}
+
+/// Whether the GitHub watchers are due a look: `interval_mins` since the last one, or the
+/// clock went back past it.
+pub fn github_due(config: &WatchConfig, state: &WatchState, now: i64) -> bool {
+    state.last_poll > now || now - state.last_poll >= secs(config.interval_mins)
+}
 
 /// What a watcher does with what it finds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -337,6 +351,10 @@ pub struct WatchState {
     /// How each agent watcher's last look went, when it didn't, by name.
     #[serde(default)]
     pub agent_notes: std::collections::BTreeMap<String, String>,
+    /// Unix seconds each agent watcher's last look that went well started from, by name:
+    /// where the next look picks up, so a look that failed leaves no gap behind it.
+    #[serde(default)]
+    pub agent_since: std::collections::BTreeMap<String, i64>,
 }
 
 impl WatchState {
@@ -355,19 +373,39 @@ impl WatchState {
         write_json(&Self::path(project_root), self)
     }
 
+    /// Whether this was found before: remembered as seen, or still in the inbox (its
+    /// fingerprint may have aged out of `seen` while the finding itself is kept).
     pub fn has_seen(&self, id: &str) -> bool {
-        self.seen.iter().any(|s| s == id)
+        self.seen.iter().any(|s| s == id) || self.findings.iter().any(|f| f.id == id)
     }
 
-    /// Keep a new finding, newest first, and remember it was seen.
+    /// Keep a new finding, newest first, and remember it was seen. One already seen is
+    /// not kept twice: the same thing reported twice in one pass is one finding.
+    ///
+    /// Past the limit the oldest settled finding (started or dismissed) goes first; one
+    /// still waiting for the person goes only when nothing else is left to drop.
     pub fn add(&mut self, finding: Finding) {
+        if self.has_seen(&finding.id) {
+            return;
+        }
         self.seen.push(finding.id.clone());
         if self.seen.len() > MAX_SEEN {
             let drop = self.seen.len() - MAX_SEEN;
             self.seen.drain(..drop);
         }
         self.findings.insert(0, finding);
-        self.findings.truncate(MAX_FINDINGS);
+        while self.findings.len() > MAX_FINDINGS {
+            let oldest_settled = self
+                .findings
+                .iter()
+                .rposition(|f| f.state != FindingState::Waiting);
+            match oldest_settled {
+                Some(index) => {
+                    self.findings.remove(index);
+                }
+                None => self.findings.truncate(MAX_FINDINGS),
+            }
+        }
     }
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Finding> {
@@ -458,7 +496,8 @@ pub fn ci_id(run: &FailedRun) -> String {
 }
 
 pub fn ci_finding(run: &FailedRun, branch: &str, log: &str, auto: bool, now: i64) -> Finding {
-    let short = &run.sha[..run.sha.len().min(7)];
+    // By characters: the sha is whatever `gh` said, and slicing bytes could split one.
+    let short: String = run.sha.chars().take(7).collect();
     let tail = log_tail(log);
     let task = format!(
         "CI is failing on `{branch}`: the `{workflow}` workflow failed at {short} ({url}).\n\n\
@@ -587,23 +626,31 @@ pub fn parse_hhmm(text: &str) -> Option<(u8, u8)> {
 
 fn weekday(text: &str) -> Option<time::Weekday> {
     use time::Weekday::*;
-    Some(match text.trim().to_ascii_lowercase().get(..3)? {
-        "mon" => Monday,
-        "tue" => Tuesday,
-        "wed" => Wednesday,
-        "thu" => Thursday,
-        "fri" => Friday,
-        "sat" => Saturday,
-        "sun" => Sunday,
-        _ => return None,
-    })
+    const DAYS: [(&str, time::Weekday); 7] = [
+        ("monday", Monday),
+        ("tuesday", Tuesday),
+        ("wednesday", Wednesday),
+        ("thursday", Thursday),
+        ("friday", Friday),
+        ("saturday", Saturday),
+        ("sunday", Sunday),
+    ];
+    // `mon`, `Monday`, `thurs`: a day's name or the start of it, three letters at least.
+    // Not anything that merely starts like one (`monkey`).
+    let word = text.trim().to_ascii_lowercase();
+    if word.len() < 3 {
+        return None;
+    }
+    DAYS.iter()
+        .find(|(name, _)| name.starts_with(&word))
+        .map(|(_, day)| *day)
 }
 
 /// The schedules due now, each with the fingerprint of today's run.
 ///
-/// `now` is the person's local time. A run is due once its time has passed today, on one
-/// of its days, and for up to twelve hours after, so one missed while the app was shut
-/// still happens when it opens, but a 9 AM task doesn't fire at midnight.
+/// `now` is the person's local time. A run is due once its time has passed on one of its
+/// days, and for up to twelve hours after (across midnight too), so one missed while the
+/// app was shut still happens when it opens, but a 9 AM task doesn't fire at midnight.
 pub fn due_schedules<'a>(
     schedules: &'a [Schedule],
     now: time::OffsetDateTime,
@@ -614,21 +661,29 @@ pub fn due_schedules<'a>(
         .filter(|s| s.mode != Mode::Off)
         .filter_map(|schedule| {
             let (h, m) = parse_hhmm(&schedule.at)?;
-            let on_day = schedule.days.is_empty()
-                || schedule
-                    .days
-                    .iter()
-                    .any(|d| weekday(d) == Some(now.weekday()));
-            if !on_day {
-                return None;
-            }
-            let at = now.replace_time(time::Time::from_hms(h, m, 0).ok()?);
-            let late = (now - at).whole_seconds();
-            if !(0..CATCH_UP_SECS).contains(&late) {
-                return None;
-            }
-            let id = format!("schedule:{}:{}", schedule.name.trim(), now.date());
-            (!state.has_seen(&id)).then_some((schedule, id))
+            let time = time::Time::from_hms(h, m, 0).ok()?;
+            // Today's run, or yesterday's: a 23:30 run missed while the app was shut
+            // still happens when it opens at 01:00. Each is fingerprinted by its own day.
+            [Some(now.date()), now.date().previous_day()]
+                .into_iter()
+                .flatten()
+                .find_map(|day| {
+                    let on_day = schedule.days.is_empty()
+                        || schedule
+                            .days
+                            .iter()
+                            .any(|d| weekday(d) == Some(day.weekday()));
+                    if !on_day {
+                        return None;
+                    }
+                    let at = time::PrimitiveDateTime::new(day, time).assume_offset(now.offset());
+                    let late = (now - at).whole_seconds();
+                    if !(0..CATCH_UP_SECS).contains(&late) {
+                        return None;
+                    }
+                    let id = format!("schedule:{}:{day}", schedule.name.trim());
+                    (!state.has_seen(&id)).then_some((schedule, id))
+                })
         })
         .collect()
 }
@@ -678,10 +733,23 @@ pub fn due_agents<'a>(
         .iter()
         .filter(|a| a.mode != Mode::Off)
         .filter_map(|agent| {
-            let last = state.agent_runs.get(agent.name.trim()).copied();
-            let due = force || last.is_none_or(|at| now - at >= agent.every_mins as i64 * 60);
-            // The first look covers the last day, not the whole mailbox.
-            due.then(|| (agent, last.unwrap_or(now - 24 * 60 * 60)))
+            let name = agent.name.trim();
+            let last = state.agent_runs.get(name).copied();
+            let every = secs(agent.every_mins);
+            // A last look "in the future" means the clock went back: look now rather than
+            // wait for that moment to come round again.
+            let due = force || last.is_none_or(|at| at > now || now - at >= every);
+            // Picks up where the last look that went well started, so a look that failed
+            // leaves no gap. The first covers the last day, not the whole mailbox, and a
+            // watcher failing for days doesn't make one look read a week.
+            let since = state
+                .agent_since
+                .get(name)
+                .copied()
+                .or(last)
+                .unwrap_or(now - DAY_SECS)
+                .clamp(now - MAX_LOOK_BACK_SECS, now);
+            due.then_some((agent, since))
         })
         .collect()
 }
@@ -732,12 +800,31 @@ pub fn parse_agent_answer(text: &str) -> Result<Vec<AgentHit>> {
     struct Answer {
         found: Vec<AgentHit>,
     }
-    let start = text.find('{').context("the watcher's answer had no JSON")?;
-    let end = text
-        .rfind('}')
-        .context("the watcher's answer had no JSON")?;
-    let answer: Answer =
-        serde_json::from_str(&text[start..=end]).context("reading the watcher's answer")?;
+    // Each `{` in turn, until one starts the answer: prose around it may hold braces of
+    // its own, before or after. Parsing a prefix stops at the end of the first value, so
+    // whatever follows it doesn't matter.
+    let mut error = None;
+    let mut answer = None;
+    for (start, _) in text.match_indices('{') {
+        let mut values = serde_json::Deserializer::from_str(&text[start..]).into_iter::<Answer>();
+        match values.next() {
+            Some(Ok(found)) => {
+                answer = Some(found);
+                break;
+            }
+            Some(Err(err)) => {
+                error.get_or_insert(err);
+            }
+            None => {}
+        }
+    }
+    let answer = match (answer, error) {
+        (Some(answer), _) => answer,
+        (None, Some(err)) => {
+            return Err(anyhow::Error::new(err).context("reading the watcher's answer"))
+        }
+        (None, None) => anyhow::bail!("the watcher's answer had no JSON"),
+    };
     Ok(answer
         .found
         .into_iter()
@@ -1158,5 +1245,182 @@ mod tests {
         let loaded = WatchState::load(dir.path());
         assert!(loaded.has_seen("issue:1"));
         assert_eq!(waiting(&loaded), 1);
+    }
+
+    #[test]
+    fn an_answer_with_its_braces_the_wrong_way_round_is_an_error_not_a_panic() {
+        assert!(parse_agent_answer("} nothing here {").is_err());
+        assert!(parse_agent_answer("}{").is_err());
+        assert!(parse_agent_answer("{").is_err());
+    }
+
+    #[test]
+    fn an_answer_with_braces_in_the_prose_around_it_still_reads() {
+        let answer = "I searched {inbox} for you. {\"found\": [{\"key\": \"k\", \"title\": \"t\"}]} Done {ok}.";
+        let hits = parse_agent_answer(answer).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].key, "k");
+    }
+
+    #[test]
+    fn a_ci_sha_that_isnt_plain_ascii_does_not_panic() {
+        let run = FailedRun {
+            run_id: 1,
+            workflow: "CI".into(),
+            title: "t".into(),
+            sha: "abcdeféééé".into(),
+            url: String::new(),
+        };
+        let finding = ci_finding(&run, "main", "", false, 0);
+        assert!(finding.summary.starts_with("abcdefé ·"));
+    }
+
+    #[test]
+    fn an_enormous_interval_never_overflows() {
+        let mut config = WatchConfig::default();
+        let mut agent = email_watch();
+        agent.every_mins = u64::MAX;
+        config.agents.push(agent);
+        let mut state = WatchState::default();
+        state.agent_runs.insert("Business email".into(), 100);
+        assert!(due_agents(&config, &state, 1_000, false).is_empty());
+        assert!(!github_due(
+            &WatchConfig {
+                interval_mins: u64::MAX,
+                ..WatchConfig::default()
+            },
+            &WatchState {
+                last_poll: 1,
+                ..Default::default()
+            },
+            1_000
+        ));
+    }
+
+    #[test]
+    fn a_clock_that_went_backwards_does_not_stall_an_agent_watcher_for_good() {
+        let mut config = WatchConfig::default();
+        config.agents.push(email_watch());
+        let mut state = WatchState::default();
+        // Last look recorded a day in the future (the clock was wrong then).
+        state
+            .agent_runs
+            .insert("Business email".into(), 100_000 + 86_400);
+        assert_eq!(due_agents(&config, &state, 100_000, false).len(), 1);
+    }
+
+    #[test]
+    fn a_failed_look_keeps_the_window_it_should_have_covered() {
+        let mut config = WatchConfig::default();
+        config.agents.push(email_watch());
+        let mut state = WatchState::default();
+        // A good look at 1_000_000 ...
+        state.agent_runs.insert("Business email".into(), 1_000_000);
+        state.agent_since.insert("Business email".into(), 1_000_000);
+        // ... then one at +1800 that failed: it was tried, so not due again at once ...
+        state.agent_runs.insert("Business email".into(), 1_001_800);
+        assert!(due_agents(&config, &state, 1_001_900, false).is_empty());
+        // ... but the next look still covers everything since the last good one.
+        let due = due_agents(&config, &state, 1_003_600, false);
+        assert_eq!(due[0].1, 1_000_000);
+    }
+
+    #[test]
+    fn the_same_thing_found_twice_in_one_pass_is_kept_once() {
+        let mut state = WatchState::default();
+        let list = json!([{ "number": 4, "title": "t", "url": "u" }]);
+        state.add(issue_findings(&list, false, 0).remove(0));
+        state.add(issue_findings(&list, false, 1).remove(0));
+        assert_eq!(state.findings.len(), 1);
+        assert_eq!(state.seen.len(), 1);
+    }
+
+    #[test]
+    fn a_finding_still_listed_counts_as_seen_after_its_fingerprint_ages_out() {
+        let mut state = WatchState::default();
+        state.add(
+            issue_findings(
+                &json!([{ "number": 9, "title": "t", "url": "u" }]),
+                false,
+                0,
+            )
+            .remove(0),
+        );
+        for n in 0..MAX_SEEN {
+            state.seen.push(format!("schedule:x:{n}"));
+        }
+        state.seen.drain(..state.seen.len() - MAX_SEEN);
+        assert!(!state.seen.iter().any(|s| s == "issue:9"));
+        assert!(state.has_seen("issue:9"), "still in the inbox, so not new");
+    }
+
+    #[test]
+    fn waiting_findings_outlast_settled_ones_when_the_inbox_is_full() {
+        let mut state = WatchState::default();
+        let waiting = issue_findings(
+            &json!([{ "number": 1, "title": "old but waiting", "url": "u" }]),
+            false,
+            0,
+        )
+        .remove(0);
+        state.add(waiting);
+        for n in 2..(MAX_FINDINGS as u64 + 10) {
+            let mut f = issue_findings(
+                &json!([{ "number": n, "title": "t", "url": "u" }]),
+                false,
+                0,
+            )
+            .remove(0);
+            f.state = FindingState::Dismissed;
+            state.add(f);
+        }
+        assert_eq!(state.findings.len(), MAX_FINDINGS);
+        assert!(
+            state.findings.iter().any(|f| f.id == "issue:1"),
+            "a waiting finding isn't dropped for a dismissed one"
+        );
+    }
+
+    #[test]
+    fn a_late_evening_schedule_missed_until_after_midnight_still_runs_once() {
+        let tuesday = time::Date::from_calendar_date(2026, time::Month::December, 8).unwrap();
+        let schedule = Schedule {
+            name: "Nightly".into(),
+            at: "23:30".into(),
+            days: vec!["tue".into()],
+            to: Target::Build,
+            task: "Run the slow suite".into(),
+            mode: Mode::Auto,
+        };
+        let all = [schedule];
+        let mut state = WatchState::default();
+        let wednesday = tuesday.next_day().unwrap();
+        // The app opens at 01:00 on Wednesday: Tuesday's 23:30 run was missed 90 minutes ago.
+        let due = due_schedules(&all, at(wednesday, 1, 0), &state);
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, format!("schedule:Nightly:{tuesday}"));
+        state.add(schedule_finding(due[0].0, due[0].1.clone(), 0));
+        assert!(due_schedules(&all, at(wednesday, 2, 0), &state).is_empty());
+        // Ran on time on Tuesday: not again after midnight.
+        let mut state = WatchState::default();
+        let due = due_schedules(&all, at(tuesday, 23, 45), &state);
+        assert_eq!(due.len(), 1);
+        state.add(schedule_finding(due[0].0, due[0].1.clone(), 0));
+        assert!(due_schedules(&all, at(wednesday, 0, 30), &state).is_empty());
+        // A daily 09:00 still doesn't fire at midnight.
+        let daily = [Schedule {
+            at: "09:00".into(),
+            days: vec![],
+            ..all[0].clone()
+        }];
+        assert!(due_schedules(&daily, at(wednesday, 0, 30), &WatchState::default()).is_empty());
+    }
+
+    #[test]
+    fn a_schedule_on_a_named_day_doesnt_take_words_that_merely_start_like_one() {
+        assert!(weekday("monkey").is_none());
+        assert!(weekday("Monday").is_some());
+        assert!(weekday("thurs").is_some());
+        assert!(weekday("日曜日").is_none());
     }
 }

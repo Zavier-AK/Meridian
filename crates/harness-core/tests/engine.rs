@@ -2812,15 +2812,7 @@ async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
     .await;
 
     // Pick a time zone where it's 06:00 now, so a 00:00 schedule is due.
-    let now = time::OffsetDateTime::now_utc();
-    let utc_mins = now.hour() as i32 * 60 + now.minute() as i32;
-    let mut offset = 360 - utc_mins;
-    if offset < -1080 {
-        offset += 1440;
-    }
-    if offset > 1080 {
-        offset -= 1440;
-    }
+    let offset = offset_where_it_is(6);
     let config = WatchConfig {
         ci: Mode::Off,
         reviews: Mode::Off,
@@ -2887,6 +2879,51 @@ async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
         f.harness.start_finding(&waiting.id).await.is_err(),
         "never started twice"
     );
+}
+
+/// The time zone, in minutes east of UTC, in which it is `hour`:00-ish right now.
+fn offset_where_it_is(hour: i32) -> i32 {
+    let now = time::OffsetDateTime::now_utc();
+    let utc_mins = now.hour() as i32 * 60 + now.minute() as i32;
+    let mut offset = hour * 60 - utc_mins;
+    if offset < -1080 {
+        offset += 1440;
+    }
+    if offset > 1080 {
+        offset -= 1440;
+    }
+    offset
+}
+
+/// A watchers file edited by hand can name two schedules alike. They are one finding,
+/// and its work starts once, not twice.
+#[tokio::test]
+async fn two_schedules_with_one_name_start_one_worker() {
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    let schedule = serde_json::json!({
+        "name": "Twice", "at": "00:00", "to": "build", "task": "WRITE:twice.txt:x", "mode": "auto"
+    });
+    let config = serde_json::json!({
+        "ci": "off", "reviews": "off", "schedules": [schedule.clone(), schedule]
+    });
+    std::fs::create_dir_all(f.root.join(".harness")).unwrap();
+    std::fs::write(
+        f.root.join(".harness/watchers.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .unwrap();
+
+    f.harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1, "{:?}", status.findings);
+    assert_eq!(f.harness.workers().await.len(), 1, "started once");
 }
 
 #[tokio::test]
