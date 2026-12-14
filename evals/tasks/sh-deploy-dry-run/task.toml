@@ -1,0 +1,10 @@
+id = "sh-deploy-dry-run"
+title = "Add --dry-run to deploy.sh and document it"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["shell", "feature", "docs"]
+prompt = """
+Add a `--dry-run` flag to deploy.sh: with it, the script prints each command it \
+would run, one per line prefixed with "DRY-RUN: ", and changes nothing on disk. \
+Without the flag it behaves exactly as now. Document the flag in README.md.
+"""

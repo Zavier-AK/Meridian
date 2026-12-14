@@ -36,6 +36,7 @@ export type HarnessEvent =
   | { type: "worker_status_changed"; worker_id: string; status: WorkerStatus }
   | { type: "watch_updated"; finding: WatchFinding }
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
+  | { type: "worker_queued"; worker_id: string; role: string; task: string; context_files?: string[]; plan_id?: string; step_id?: string }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
   | { type: "worker_revising"; worker_id: string; revision: number; feedback: string }
@@ -358,7 +359,8 @@ export type ChatItem =
   | { kind: "user"; text: string; images?: string[]; attached?: number; route?: Route }
   /** Images an agent's tools returned, in a row: screenshots it took, pictures it opened. */
   | { kind: "shots"; runId: string; paths: string[] }
-  | { kind: "assistant"; text: string }
+  /** `streaming` while deltas are still arriving for this block; gone once it settles. */
+  | { kind: "assistant"; text: string; streaming?: true }
   | { kind: "tool"; name: string; toolUseId?: string; workerId?: string }
   | { kind: "notice"; text: string; tone: "info" | "warn" | "error"; planId?: string }
   /** An agent saved something to the notes. */
@@ -582,7 +584,8 @@ export type Plan = {
   id: string;
   title: string;
   summary: string;
-  status: "draft" | "running" | "finished" | "discarded";
+  /** `paused`: was running when Meridian closed; nothing moves until it is run again. */
+  status: "draft" | "running" | "paused" | "finished" | "discarded";
   steps: PlanStep[];
 };
 
@@ -828,10 +831,17 @@ export type Flow = {
   project?: string;
 };
 
-/** 8,412 → "8.4k": prompt sizes, where the exact count is noise. */
+/** 8,412 → "8.4k", 1,250,000 → "1.3M": prompt sizes, where the exact count is noise. */
 export function compactTokens(tokens: number): string {
-  if (tokens < 1000) return String(tokens);
-  return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
+  if (!Number.isFinite(tokens)) return "—";
+  const n = Math.max(0, Math.round(tokens));
+  if (n < 1000) return String(n);
+  // Rounded first, so 9,960 reads "10k" rather than "10.0k" and 999,800 "1M" not "1000k".
+  const k = n / 1000;
+  if (Number(k.toFixed(1)) < 10) return `${k.toFixed(1)}k`;
+  if (Math.round(k) < 1000) return `${Math.round(k)}k`;
+  const m = n / 1_000_000;
+  return Number(m.toFixed(1)) < 10 ? `${m.toFixed(1).replace(/\.0$/, "")}M` : `${Math.round(m)}M`;
 }
 
 // ---------- Plugins ----------

@@ -377,7 +377,10 @@ pub async fn open(project: &Path, local_branch: &str, draft: &PrDraft) -> Result
 pub fn compare_url(github: &GithubRepo, draft: &PrDraft) -> String {
     let base = format!(
         "https://github.com/{}/{}/compare/{}...{}",
-        github.owner, github.repo, draft.base, draft.remote_branch
+        github.owner,
+        github.repo,
+        branch_in_path(&draft.base),
+        branch_in_path(&draft.remote_branch)
     );
     // A very long body makes an unusable URL; the page can take the rest by hand.
     let body: String = draft.body.chars().take(6000).collect();
@@ -392,6 +395,20 @@ pub fn compare_url(github: &GithubRepo, draft: &PrDraft) -> String {
     reqwest::Url::parse_with_params(&base, &params)
         .map(|u| u.to_string())
         .unwrap_or(base)
+}
+
+/// A branch name as part of a URL's path. Git allows `#`, `%` and `?` in one, and left
+/// as they are they would end the path, cutting the branch name and the filled-in form.
+fn branch_in_path(name: &str) -> String {
+    let mut out = String::new();
+    for byte in name.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// An open pull request's state and checks.
@@ -512,6 +529,27 @@ mod tests {
         assert!(url.contains("title=Fix+%26+test"));
         assert!(url.contains("body=line+one%0Aline+two"));
         assert!(url.contains("draft=1"));
+
+        let odd = compare_url(
+            &GithubRepo {
+                owner: "o".into(),
+                repo: "r".into(),
+            },
+            &PrDraft {
+                title: "T".into(),
+                body: "B".into(),
+                remote_branch: "fix#12?é".into(),
+                base: "release/1.0".into(),
+                draft: false,
+            },
+        );
+        assert!(
+            odd.starts_with(
+                "https://github.com/o/r/compare/release/1.0...fix%2312%3F%C3%A9?expand=1"
+            ),
+            "{odd}"
+        );
+        assert!(odd.contains("title=T"), "{odd}");
     }
 
     #[test]

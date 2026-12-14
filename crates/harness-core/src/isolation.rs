@@ -330,6 +330,10 @@ pub struct Workspaces {
     /// Held only across the metadata operation, which takes milliseconds. Workers
     /// themselves still run fully in parallel.
     git_lock: Arc<Mutex<()>>,
+    /// Serializes what writes to the person's checkout itself: landing a merge and
+    /// undoing one. Two `git merge`s at once in one checkout fight over its index, and
+    /// the loser's clean-up can leave the winner's merge half-applied.
+    checkout_lock: Arc<Mutex<()>>,
     /// How `worktree.clone` entries are cloned: the program and its flags, before the
     /// source and destination. Fixed per platform; replaceable in tests, where the disk
     /// may not support clones at all.
@@ -355,6 +359,7 @@ impl Workspaces {
             setup: WorktreeSetup::default(),
             shared_lock: Arc::new(Mutex::new(())),
             git_lock: Arc::new(Mutex::new(())),
+            checkout_lock: Arc::new(Mutex::new(())),
             clone_command: platform_clone_command(),
         }
     }
@@ -384,6 +389,14 @@ impl Workspaces {
     /// Found by name, because the hook puts every worktree at the same place ours go, on a
     /// branch named the same way. `None` if there is no such worktree.
     pub fn adopt(&self, worker_id: &str, isolation: Isolation) -> Option<Workspace> {
+        // One folder inside the worktree directory, never a path out of it.
+        if worker_id.is_empty()
+            || worker_id == "."
+            || worker_id.contains(['/', '\\'])
+            || worker_id.contains("..")
+        {
+            return None;
+        }
         let path = self.project_root.join(WORKTREE_DIR).join(worker_id);
         path.is_dir().then(|| Workspace {
             cwd: path,
@@ -631,6 +644,9 @@ impl Workspaces {
                         &["worktree", "remove", "--force", &path.to_string_lossy()],
                     )
                     .await;
+                    // Its branch too: nothing was written on it, and left behind it would
+                    // only clutter the branch list until a sweep.
+                    let _ = git(&self.project_root, &["branch", "-D", &branch]).await;
                     return Err(error);
                 }
 
@@ -904,6 +920,13 @@ impl Workspaces {
         if !branch.starts_with(&format!("{BRANCH_PREFIX}/")) {
             bail!("refusing to merge `{branch}`: not a harness branch");
         }
+        let _checkout = self.checkout_lock.lock().await;
+        // Already in: git would say "already up to date" and succeed, and the commit
+        // reported (HEAD) would be whatever is on top, not this branch's merge. Undoing
+        // that would revert someone else's work.
+        if self.is_merged(branch).await? {
+            bail!("{branch} has already landed");
+        }
 
         if let Err(err) = git(
             &self.project_root,
@@ -932,18 +955,24 @@ impl Workspaces {
         if !commit.chars().all(|c| c.is_ascii_hexdigit()) || commit.len() < 7 {
             bail!("refusing to revert `{commit}`: not a commit id");
         }
+        let _checkout = self.checkout_lock.lock().await;
         git(
             &self.project_root,
             &["merge-base", "--is-ancestor", commit, "HEAD"],
         )
         .await
         .with_context(|| format!("{commit} is not in the current branch's history"))?;
-        git(
+        if let Err(err) = git(
             &self.project_root,
             &["revert", "-m", "1", "--no-edit", commit],
         )
         .await
-        .context("reverting the merge")?;
+        {
+            // A revert that conflicts (the files changed since) would otherwise leave the
+            // person's checkout mid-revert, full of conflict markers. Back out.
+            let _ = git(&self.project_root, &["revert", "--abort"]).await;
+            return Err(err.context("reverting the merge (backed out: your checkout is as it was)"));
+        }
         Ok(())
     }
 
@@ -1495,6 +1524,11 @@ mod tests {
             !listed.contains("w-fail"),
             "git should not still track it: {listed}"
         );
+        // Nor its branch: nothing was ever written on it.
+        assert!(
+            workspaces.harness_branches().await.unwrap().is_empty(),
+            "the empty branch should have gone with it"
+        );
     }
 
     #[tokio::test]
@@ -1858,6 +1892,22 @@ mod tests {
             .is_none());
     }
 
+    /// A native subagent's id comes from the CLI's stream. One that walks out of the
+    /// worktree folder must not make some other directory a workspace to commit in and
+    /// tear down.
+    #[tokio::test]
+    async fn adopting_refuses_a_name_that_leaves_the_worktree_folder() {
+        let (dir, workspaces) = scratch_repo().await;
+        std::fs::create_dir_all(dir.path().join(".harness/worktrees")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        for name in ["../../src", "..", "a/../../..", "", "."] {
+            assert!(
+                workspaces.adopt(name, Isolation::Worktree).is_none(),
+                "{name:?} should not be adopted"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn worktree_mode_isolates_writes_from_the_project_root() {
         let (dir, ws) = scratch_repo().await;
@@ -2036,6 +2086,72 @@ mod tests {
                 .await
                 .unwrap(),
             "shipped\n"
+        );
+    }
+
+    /// Two landings of one branch (a click racing an automatic land) must not record
+    /// a merge commit that isn't this branch's: undo would revert someone else's work.
+    #[tokio::test]
+    async fn a_branch_already_in_the_checkout_is_not_merged_again() {
+        let (dir, ws) = scratch_repo().await;
+        let workspace = ws.prepare("w1", Isolation::Worktree).await.unwrap();
+        tokio::fs::write(workspace.cwd.join("a.txt"), "a\n")
+            .await
+            .unwrap();
+        workspace.commit("w1").await.unwrap();
+        let branch = workspace.mergeable_branch().unwrap().to_string();
+        workspace.release().await.unwrap();
+
+        let first = ws.merge(&branch).await.unwrap();
+        // The person commits something of their own on top.
+        tokio::fs::write(dir.path().join("mine.txt"), "mine\n")
+            .await
+            .unwrap();
+        git(dir.path(), &["add", "-A"]).await.unwrap();
+        git(dir.path(), &["commit", "-q", "-m", "mine"])
+            .await
+            .unwrap();
+
+        let again = ws.merge(&branch).await;
+        assert!(again.is_err(), "already landed as {first}: {again:?}");
+        assert!(dir.path().join("mine.txt").exists());
+    }
+
+    /// Undoing a landing whose files changed since conflicts. The checkout must come
+    /// back as it was, not stuck mid-revert with conflict markers in the person's files.
+    #[tokio::test]
+    async fn an_undo_that_conflicts_leaves_the_checkout_as_it_was() {
+        let (dir, ws) = scratch_repo().await;
+        let workspace = ws.prepare("w1", Isolation::Worktree).await.unwrap();
+        tokio::fs::write(workspace.cwd.join("README.md"), "worker\n")
+            .await
+            .unwrap();
+        workspace.commit("w1").await.unwrap();
+        let branch = workspace.mergeable_branch().unwrap().to_string();
+        workspace.release().await.unwrap();
+        let commit = ws.merge(&branch).await.unwrap();
+
+        tokio::fs::write(dir.path().join("README.md"), "person\n")
+            .await
+            .unwrap();
+        git(dir.path(), &["commit", "-q", "-am", "person"])
+            .await
+            .unwrap();
+
+        assert!(ws.revert_merge(&commit).await.is_err());
+        assert_eq!(
+            tokio::fs::read_to_string(dir.path().join("README.md"))
+                .await
+                .unwrap(),
+            "person\n"
+        );
+        let status = git(dir.path(), &["status", "--porcelain"]).await.unwrap();
+        assert!(status.is_empty(), "left mid-revert: {status}");
+        assert!(
+            git(dir.path(), &["rev-parse", "-q", "--verify", "REVERT_HEAD"])
+                .await
+                .is_err(),
+            "no revert left in progress"
         );
     }
 

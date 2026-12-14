@@ -1,6 +1,6 @@
 //! Talking to the head agent: turns, images, permission answers and the chat's history.
 
-use crate::commands::sessions::{head_key, key_for, relaunch_head};
+use crate::commands::sessions::{head_handle, head_key, key_for, relaunch_head};
 use crate::{AppState, Head};
 use harness_core::agents::claude::PermissionDecision;
 use harness_core::event::HarnessEvent;
@@ -18,26 +18,26 @@ pub(crate) async fn send_turn(
     // One head agent, in home, whichever project is in front.
     let _ = project;
     let key = head_key(&state).await?;
-    let mut projects = state.projects.lock().await;
-    let session = projects
-        .get_mut(&key)
-        .ok_or("no session for that project")?;
+    // The head agent's own lock, not the map's: other commands carry on while this turn
+    // is sent, or while the head agent starts afresh below.
+    let head = head_handle(&state, &key).await?;
+    let mut slot = head.cell.slot.lock().await;
 
     // A conversation grown too large to carry cheaply is set aside between turns, and the
     // head agent starts afresh with a recap, before this message reaches it. Every request
     // re-reads the whole conversation, so this is what keeps a short question cheap.
-    if session.is_live()
-        && session.harness.head_needs_fresh_start().await
-        && no_permission_waiting(&session.head)
+    if matches!(slot.head, Head::Live(_))
+        && head.harness.head_needs_fresh_start().await
+        && no_permission_waiting(&slot.head)
     {
-        if let Err(error) = session.harness.set_head_conversation_aside().await {
+        if let Err(error) = head.harness.set_head_conversation_aside().await {
             tracing::warn!("could not set the head agent's conversation aside: {error:#}");
-        } else if let Err(error) = relaunch_head(&app, &key, session).await {
+        } else if let Err(error) = relaunch_head(&app, &key, &head, &mut slot).await {
             tracing::warn!("could not start the head agent afresh: {error}");
         }
     }
 
-    let Head::Live(orchestrator) = &mut session.head else {
+    let Head::Live(orchestrator) = &mut slot.head else {
         return Err(
             "the head agent is not running; use Reconnect in Settings › Claude sign-in".into(),
         );
@@ -99,11 +99,9 @@ pub(crate) async fn stop_turn(
     // One head agent, in home, whichever project is in front.
     let _ = project;
     let key = head_key(&state).await?;
-    let mut projects = state.projects.lock().await;
-    let session = projects
-        .get_mut(&key)
-        .ok_or("no session for that project")?;
-    let Head::Live(orchestrator) = &mut session.head else {
+    let head = head_handle(&state, &key).await?;
+    let mut slot = head.cell.slot.lock().await;
+    let Head::Live(orchestrator) = &mut slot.head else {
         return Ok(()); // Suspended: nothing is running to stop.
     };
     orchestrator.interrupt().await.map_err(|e| format!("{e:#}"))
@@ -121,11 +119,9 @@ pub(crate) async fn answer_permission(
     // One head agent, in home, whichever project is in front.
     let _ = project;
     let key = head_key(&state).await?;
-    let mut projects = state.projects.lock().await;
-    let session = projects
-        .get_mut(&key)
-        .ok_or("no session for that project")?;
-    let Head::Live(orchestrator) = &mut session.head else {
+    let head = head_handle(&state, &key).await?;
+    let mut slot = head.cell.slot.lock().await;
+    let Head::Live(orchestrator) = &mut slot.head else {
         return Err("the head agent has stopped, so that request has lapsed".into());
     };
     orchestrator
@@ -160,13 +156,11 @@ pub(crate) async fn set_head_trust(
     // One head agent, in home, whichever project is in front.
     let _ = project;
     let key = head_key(&state).await?;
-    let mut projects = state.projects.lock().await;
-    let session = projects
-        .get_mut(&key)
-        .ok_or("no session for that project")?;
-    harness_core::permissions::set_trusted(&session.project_root, on).map_err(|e| e.to_string())?;
+    let head = head_handle(&state, &key).await?;
+    harness_core::permissions::set_trusted(&head.project_root, on).map_err(|e| e.to_string())?;
     if on {
-        if let Head::Live(orchestrator) = &mut session.head {
+        let mut slot = head.cell.slot.lock().await;
+        if let Head::Live(orchestrator) = &mut slot.head {
             for request_id in orchestrator.pending_permissions() {
                 if let Err(error) = orchestrator
                     .answer_permission(&request_id, PermissionDecision::Allow)
@@ -184,14 +178,14 @@ pub(crate) async fn set_head_trust(
 /// (One started after the project was trusted doesn't ask: its tools are approved.)
 pub(crate) async fn allow_if_trusted(app: &AppHandle, project: &str, request_id: &str) {
     let state = app.state::<AppState>();
-    let mut projects = state.projects.lock().await;
-    let Some(session) = projects.get_mut(project) else {
+    let Ok(head) = head_handle(&state, project).await else {
         return;
     };
-    if !harness_core::permissions::trusted(&session.project_root) {
+    if !harness_core::permissions::trusted(&head.project_root) {
         return;
     }
-    if let Head::Live(orchestrator) = &mut session.head {
+    let mut slot = head.cell.slot.lock().await;
+    if let Head::Live(orchestrator) = &mut slot.head {
         if let Err(error) = orchestrator
             .answer_permission(request_id, PermissionDecision::Allow)
             .await

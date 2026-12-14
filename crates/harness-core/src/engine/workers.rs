@@ -45,7 +45,11 @@ impl Harness {
     /// Workers that never committed anything (a crash mid-run) are not touched: their
     /// worktree is left where it is, since this process cannot tell it from one another
     /// copy of Meridian is still using.
-    pub async fn restore(&self) -> Result<usize> {
+    ///
+    /// Work that was approved but hadn't started — queued for a slot, or held for the
+    /// usage window — is queued (or held) again and starts as it would have. A plan that
+    /// was running comes back paused, to be run again by the person.
+    pub async fn restore(self: &Arc<Self>) -> Result<usize> {
         let branches = self.workspaces.harness_branches().await?;
         let mut restored = 0;
         for branch in branches {
@@ -110,6 +114,199 @@ impl Harness {
             }
             restored += 1;
         }
+        restored += self.restore_waiting_on_the_person().await?;
+        restored += self.restore_queued().await?;
+        Ok(restored)
+    }
+
+    /// Approved work an earlier run hadn't started when it closed: each
+    /// [`HarnessEvent::WorkerQueued`] with nothing after it saying the worker started,
+    /// finished or was stopped. It is queued again under the same id and starts when a
+    /// slot frees, as it would have; one that was held is held again, with its reason,
+    /// until its window resets or the person releases it. A plan's steps are left to
+    /// their plan, which re-queues them when it is run again.
+    async fn restore_queued(self: &Arc<Self>) -> Result<usize> {
+        let queued = self
+            .store
+            .lock()
+            .await
+            .project_events_of(&self.session_id, "worker_queued")?;
+        let mut restored = 0;
+        for event in queued {
+            let HarnessEvent::WorkerQueued {
+                worker_id,
+                role,
+                task,
+                context_files,
+                plan_id: None,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            if self.worker(&worker_id).await.is_some() {
+                continue;
+            }
+            let history = self
+                .store
+                .lock()
+                .await
+                .worker_history(&worker_id)
+                .unwrap_or_default();
+            let Some(hold) = still_waiting(&history) else {
+                continue;
+            };
+            self.upsert(WorkerRecord {
+                id: worker_id.clone(),
+                role: role.clone(),
+                status: if hold.is_some() {
+                    WorkerStatus::Held
+                } else {
+                    WorkerStatus::Queued
+                },
+                task: task.clone(),
+                summary: String::new(),
+                usage: Usage::default(),
+                diff: None,
+                branch: None,
+                is_error: false,
+            })
+            .await;
+            if let Some(hold) = hold {
+                self.restored_holds
+                    .write()
+                    .await
+                    .insert(worker_id.clone(), hold);
+            }
+            // The head agent hears how it ended, as it would have.
+            self.approved.write().await.insert(worker_id.clone());
+            let harness = Arc::clone(self);
+            tokio::spawn(async move {
+                if let Err(err) = harness
+                    .run_delegation(worker_id.clone(), &role, &task, context_files)
+                    .await
+                {
+                    harness
+                        .fail_before_start(&worker_id, &format!("{err:#}"))
+                        .await;
+                }
+            });
+            restored += 1;
+        }
+        Ok(restored)
+    }
+
+    /// What an earlier run left waiting on the person and nothing else: delegations
+    /// proposed under `Ask` and never answered, and the plan they were reviewing. Neither
+    /// had run anything, so neither has a branch to come back from; both are in the event
+    /// log. They come back exactly as they were — still waiting, nothing started. Returns
+    /// how many delegations came back.
+    async fn restore_waiting_on_the_person(&self) -> Result<usize> {
+        let (requested, plans) = {
+            let store = self.store.lock().await;
+            (
+                store.project_events_of(&self.session_id, "delegation_requested")?,
+                store.project_events_of(&self.session_id, "plan_updated")?,
+            )
+        };
+
+        let mut restored = 0;
+        for event in requested {
+            let HarnessEvent::DelegationRequested {
+                worker_id,
+                role,
+                task,
+            } = event
+            else {
+                continue;
+            };
+            if self.worker(&worker_id).await.is_some() {
+                continue;
+            }
+            // Answered — approved, declined, stopped — if anything was said of it since.
+            let history = self
+                .store
+                .lock()
+                .await
+                .worker_history(&worker_id)
+                .unwrap_or_default();
+            if !matches!(
+                history.last(),
+                Some(HarnessEvent::DelegationRequested { .. })
+            ) {
+                continue;
+            }
+            self.approvals.write().await.insert(
+                worker_id.clone(),
+                PendingDelegation {
+                    role: role.clone(),
+                    task: task.clone(),
+                    // Not recorded with the request; the task is self-contained.
+                    context_files: Vec::new(),
+                },
+            );
+            self.upsert(WorkerRecord {
+                id: worker_id,
+                role,
+                status: WorkerStatus::AwaitingApproval,
+                task,
+                summary: String::new(),
+                usage: Usage::default(),
+                diff: None,
+                branch: None,
+                is_error: false,
+            })
+            .await;
+            restored += 1;
+        }
+
+        // Each plan as it was last recorded; a draft the person was still reviewing comes
+        // back. A newer draft replaces older ones, as it did when it was proposed.
+        let mut latest: HashMap<String, crate::plan::Plan> = HashMap::new();
+        let mut order = Vec::new();
+        for event in plans {
+            if let HarnessEvent::PlanUpdated { plan } = event {
+                order.push(plan.id.clone());
+                latest.insert(plan.id.clone(), plan);
+            }
+        }
+        let draft = order
+            .iter()
+            .rev()
+            .filter_map(|id| latest.get(id))
+            .find(|plan| plan.status == crate::plan::PlanStatus::Draft);
+        if let Some(draft) = draft {
+            let mut plans = self.plans.write().await;
+            if !plans
+                .values()
+                .any(|p| p.status == crate::plan::PlanStatus::Draft)
+            {
+                plans
+                    .entry(draft.id.clone())
+                    .or_insert_with(|| draft.clone());
+            }
+        }
+        // One that was running (or already paused) comes back paused: nothing moves until
+        // the person runs it again.
+        for id in &order {
+            let Some(plan) = latest.get(id) else {
+                continue;
+            };
+            if !matches!(
+                plan.status,
+                crate::plan::PlanStatus::Running | crate::plan::PlanStatus::Paused
+            ) || self.plans.read().await.contains_key(id)
+            {
+                continue;
+            }
+            let paused = self.paused_after_restart(plan.clone()).await;
+            self.plans
+                .write()
+                .await
+                .insert(paused.id.clone(), paused.clone());
+            self.record(HarnessEvent::PlanUpdated { plan: paused })
+                .await;
+        }
         Ok(restored)
     }
 
@@ -161,6 +358,16 @@ impl Harness {
                 .await
                 .worker_history(&worker.id)
                 .unwrap_or_default();
+            // Why it is held, so its card can say so and offer to start it now.
+            let hold = (worker.status == WorkerStatus::Held)
+                .then(|| {
+                    history
+                        .iter()
+                        .rev()
+                        .find(|e| matches!(e, HarnessEvent::WorkerHeld { .. }))
+                        .cloned()
+                })
+                .flatten();
             let lines: Vec<HarnessEvent> = history
                 .into_iter()
                 .filter(|e| {
@@ -178,6 +385,7 @@ impl Harness {
                 worker_id: worker.id.clone(),
                 status: worker.status,
             });
+            out.extend(hold);
             if worker.status.is_terminal() {
                 out.push(HarnessEvent::WorkerFinished {
                     worker_id: worker.id.clone(),
@@ -213,5 +421,113 @@ impl Harness {
             }
         }
         out
+    }
+}
+
+/// Whether a queued worker's story (everything recorded about it) leaves it still waiting
+/// to start: `None` if it started, finished or was stopped since it was last queued;
+/// otherwise whether it was held, with the hold's reason and end.
+fn still_waiting(history: &[HarnessEvent]) -> Option<Option<(String, i64)>> {
+    let queued_at = history
+        .iter()
+        .rposition(|e| matches!(e, HarnessEvent::WorkerQueued { .. }))?;
+    let mut hold = None;
+    for event in &history[queued_at + 1..] {
+        match event {
+            HarnessEvent::WorkerSpawned { .. }
+            | HarnessEvent::WorkerFinished { .. }
+            | HarnessEvent::DelegationDeclined { .. } => return None,
+            HarnessEvent::WorkerStatusChanged { status, .. } => match status {
+                WorkerStatus::Held => {}
+                WorkerStatus::Queued | WorkerStatus::AwaitingApproval => hold = None,
+                _ => return None,
+            },
+            HarnessEvent::WorkerHeld { reason, until, .. } => {
+                hold = Some((reason.clone(), *until));
+            }
+            _ => {}
+        }
+    }
+    Some(hold)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn queued() -> HarnessEvent {
+        HarnessEvent::WorkerQueued {
+            worker_id: "w-1".into(),
+            role: "builder".into(),
+            task: "t".into(),
+            context_files: vec![],
+            plan_id: None,
+            step_id: None,
+        }
+    }
+
+    fn status(status: WorkerStatus) -> HarnessEvent {
+        HarnessEvent::WorkerStatusChanged {
+            worker_id: "w-1".into(),
+            status,
+        }
+    }
+
+    fn held(until: i64) -> HarnessEvent {
+        HarnessEvent::WorkerHeld {
+            worker_id: "w-1".into(),
+            role: "builder".into(),
+            task: "t".into(),
+            reason: "window".into(),
+            until,
+        }
+    }
+
+    #[test]
+    fn a_queued_event_with_only_its_required_fields_reads() {
+        let event: HarnessEvent = serde_json::from_str(
+            r#"{"type":"worker_queued","worker_id":"w-1","role":"builder","task":"t"}"#,
+        )
+        .unwrap();
+        assert_eq!(event, queued());
+        // A loose worker's event doesn't carry an empty plan link.
+        let json = serde_json::to_value(&event).unwrap();
+        assert!(json.get("plan_id").is_none(), "{json}");
+    }
+
+    #[test]
+    fn only_work_that_never_started_is_still_waiting() {
+        assert_eq!(still_waiting(&[]), None, "never queued");
+        assert_eq!(still_waiting(&[queued()]), Some(None));
+        assert_eq!(
+            still_waiting(&[queued(), status(WorkerStatus::Held), held(9)]),
+            Some(Some(("window".into(), 9)))
+        );
+        // Released from its hold, then closed while waiting for a slot: queued, not held.
+        assert_eq!(
+            still_waiting(&[queued(), held(9), status(WorkerStatus::Queued)]),
+            Some(None)
+        );
+        assert_eq!(
+            still_waiting(&[queued(), status(WorkerStatus::Preparing)]),
+            None
+        );
+        assert_eq!(
+            still_waiting(&[queued(), status(WorkerStatus::Cancelled)]),
+            None
+        );
+        assert_eq!(
+            still_waiting(&[
+                queued(),
+                HarnessEvent::WorkerFinished {
+                    worker_id: "w-1".into(),
+                    summary: String::new(),
+                    usage: Usage::default(),
+                    diff: None,
+                    is_error: true,
+                }
+            ]),
+            None
+        );
     }
 }

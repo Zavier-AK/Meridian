@@ -27,12 +27,13 @@ const BLANK: NightConfig = {
   timeout_secs: 900,
 };
 
-function formatScore(value: number | null): string {
-  if (value === null) return "—";
-  return Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/0+$/, "");
+/** A score to three places at most: 1.5, 0.125, 2 (never "2." for 2.0001). */
+export function formatScore(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  return Number.isInteger(value) ? String(value) : value.toFixed(3).replace(/\.?0+$/, "");
 }
 
-function elapsed(from: number, to: number | null): string {
+export function elapsed(from: number, to: number | null): string {
   const secs = Math.max(0, (to ?? Math.floor(Date.now() / 1000)) - from);
   const h = Math.floor(secs / 3600);
   const m = Math.floor((secs % 3600) / 60);
@@ -40,7 +41,7 @@ function elapsed(from: number, to: number | null): string {
 }
 
 /** The change from the starting score, as the morning's one number. */
-function gain(report: NightReport): string | null {
+export function gain(report: NightReport): string | null {
   const { baseline, best } = report;
   if (baseline === null || best === null || best === baseline) return null;
   const pct = baseline !== 0 ? ((best - baseline) / Math.abs(baseline)) * 100 : null;

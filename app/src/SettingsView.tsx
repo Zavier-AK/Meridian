@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type { AppSettings, BackgroundSettings, VoiceSettings } from "./types";
 import { BACKGROUND_DEFAULTS, BACKGROUND_STYLES, applyBackground } from "./asciiEngine";
@@ -27,6 +27,11 @@ type Props = {
   watch?: { root: string; name: string; home: boolean } | null;
 };
 
+/** The head agent's turn limit, as the shell accepts it: a whole number from 1 to 1000. */
+export function clampTurns(turns: number): number {
+  return Math.min(1000, Math.max(1, Math.round(turns)));
+}
+
 /** Aliases the Claude CLI resolves itself, so they never go stale with a model release. */
 const MODELS = ["opus", "sonnet", "haiku"];
 
@@ -34,6 +39,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [saved, setSaved] = useState<AppSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The turn limit as typed, while it is being typed: an emptied field stays empty rather
+  // than becoming 0, and the saved number is always a whole number in range.
+  const [turnsText, setTurnsText] = useState<string | null>(null);
 
   useEffect(() => {
     const load = () =>
@@ -45,16 +53,23 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
         .catch((err) => setError(String(err)));
     void load();
     // Changed by voice while this is open: show what's saved now.
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    return subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "settings") void load();
     });
-    return () => void off.then((f) => f());
   }, []);
 
   // A font tried but not saved goes back when Settings closes.
   const savedFont = useRef<string | null>(null);
   savedFont.current = saved?.font ?? null;
-  useEffect(() => () => applyFont(savedFont.current), []);
+  // Nothing to go back to before the settings have loaded (and StrictMode runs this
+  // cleanup once on mount): putting the default font on then would also overwrite the
+  // remembered one.
+  useEffect(
+    () => () => {
+      if (savedFont.current !== null) applyFont(savedFont.current);
+    },
+    [],
+  );
 
   // Colours apply as they're picked; unsaved ones go back when Settings closes.
   const savedTheme = useRef<AppSettings | null>(null);
@@ -102,7 +117,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
     }
   }
 
-  const update = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
+  // From the latest state, so two changes in one tick (or one made after a folder
+  // dialog closes) can't undo each other.
+  const update = (patch: Partial<AppSettings>) => setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
   const router = settings.router ?? { enabled: true, use_model: true, questions_to_side_chat: true };
 
   return (
@@ -144,8 +161,15 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
             type="number"
             min={1}
             max={1000}
-            value={settings.max_turns}
-            onChange={(event) => update({ max_turns: Number(event.target.value) })}
+            step={1}
+            value={turnsText ?? String(settings.max_turns)}
+            onChange={(event) => {
+              const text = event.target.value;
+              setTurnsText(text);
+              const turns = Number(text);
+              if (text.trim() !== "" && Number.isFinite(turns)) update({ max_turns: clampTurns(turns) });
+            }}
+            onBlur={() => setTurnsText(null)}
           />
         </label>
       </div>
@@ -418,7 +442,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
 
       <BackgroundSection
         background={settings.background ?? BACKGROUND_DEFAULTS}
-        onChange={(change) => update({ background: { ...(settings.background ?? BACKGROUND_DEFAULTS), ...change } })}
+        onChange={(change) =>
+          setSettings((prev) => (prev ? { ...prev, background: { ...(prev.background ?? BACKGROUND_DEFAULTS), ...change } } : prev))
+        }
       />
 
       <div className="actions">

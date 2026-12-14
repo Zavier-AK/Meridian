@@ -251,13 +251,19 @@ pub(crate) async fn save_role_tools(
         .map_err(describe_error)?;
     let updated = RoleRegistry::load(&file).map_err(describe_error)?;
 
-    let mut projects = state.projects.lock().await;
-    if let Some(session) = projects.get_mut(&project_key(&project_root)) {
+    let open = state
+        .projects
+        .lock()
+        .await
+        .get(&project_key(&project_root))
+        .map(|session| session.head_handle());
+    if let Some(session) = open {
         session.harness.swap_registry(updated.clone()).await;
         // Delegated workers read the live fleet. A native role's definition was fixed
         // when the head agent started, so route it through `delegate` until then.
         if harness_core::native::native_roles(&before).contains_key(&role) {
-            if let Head::Live(orchestrator) = &mut session.head {
+            let mut slot = session.cell.slot.lock().await;
+            if let Head::Live(orchestrator) = &mut slot.head {
                 let notice = format!(
                     "The tools for `{role}` changed. Your Agent-tool definition for it is fixed \
                      for this session, so until the project is reopened delegate to `{role}` \

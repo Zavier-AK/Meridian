@@ -1,13 +1,16 @@
 //! Getting a folder ready to be a project: git, the Home folder, `roles.toml` and the fleet's models.
 
-use crate::commands::sessions::{open_session, project_key, remember_open_projects, SessionInfo};
+use crate::commands::sessions::{
+    message_head, open_session, project_key, remember_open_projects, HeadMessage, SessionInfo,
+};
 use crate::settings;
-use crate::{AppState, Head};
+use crate::AppState;
 use harness_core::isolation::Workspaces;
 use harness_core::roles::RoleRegistry;
 use harness_core::{FleetInspection, RoleModelPatch};
 use serde::Serialize;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager, State};
 
 /// The default fleet, baked in so a project without a `roles.toml` can be given one
@@ -286,9 +289,14 @@ pub(crate) async fn save_role_assignments(
 
     // Push the new fleet into that project's live session, if it has one.
     let key = project_key(&project_root);
-    let mut projects = state.projects.lock().await;
-    if let Some(session) = projects.get_mut(&key) {
-        session.harness.swap_registry(updated.clone()).await;
+    let harness = {
+        let projects = state.projects.lock().await;
+        projects
+            .get(&key)
+            .map(|session| Arc::clone(&session.harness))
+    };
+    if let Some(harness) = harness {
+        harness.swap_registry(updated.clone()).await;
 
         // The head agent's brief is baked into its process argv and cannot be rewritten,
         // so it still describes the old fleet. Tell it what moved; its `list_roles` tool
@@ -333,17 +341,16 @@ pub(crate) async fn save_role_assignments(
             )
         };
 
+        // The one head agent lives in home and works every project: it is told of any
+        // project's fleet change (it used to hear only of home's), as Meridian's notice
+        // rather than as words the person typed.
         if !changed.is_empty() {
             let notice = format!(
                 "The fleet changed: {changed}. Call `list_roles` before your next \
                  delegation so you are planning against the current fleet.{fixed_note}"
             );
-            if let Head::Live(orchestrator) = &mut session.head {
-                if let Err(error) = orchestrator.send(&notice).await {
-                    tracing::warn!(
-                        "could not notify the head agent of the fleet change: {error:#}"
-                    );
-                }
+            if let Err(error) = message_head(&state, &key, &notice, HeadMessage::Notify).await {
+                tracing::warn!("could not notify the head agent of the fleet change: {error}");
             }
         }
     }

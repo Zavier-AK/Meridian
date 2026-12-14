@@ -3,11 +3,16 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import VoiceHud from "./VoiceHud";
 import AsciiBackground from "./AsciiBackground";
+import ErrorBoundary from "./ErrorBoundary";
 import "./styles.css";
 import { applyFont, rememberedFont } from "./fonts";
+import { applyTheme, rememberedTheme } from "./appSettings";
 
-// The last pairing chosen, before settings arrive, so the first paint is already in it.
+// The last pairing and palette saved, before settings arrive, so the first paint is
+// already in them rather than flashing the defaults.
 applyFont(rememberedFont());
+const theme = rememberedTheme();
+if (theme) applyTheme(theme);
 
 /** The push-to-talk bar is a second window on the same bundle, told apart by its label. */
 function isVoiceBar(): boolean {
@@ -22,11 +27,15 @@ if (voiceBar) document.body.classList.add("hud");
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
     {voiceBar ? (
-      <VoiceHud />
+      <ErrorBoundary name="The voice bar">
+        <VoiceHud />
+      </ErrorBoundary>
     ) : (
       <>
         <AsciiBackground />
-        <App />
+        <ErrorBoundary>
+          <App />
+        </ErrorBoundary>
       </>
     )}
   </React.StrictMode>,

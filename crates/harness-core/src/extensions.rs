@@ -581,20 +581,37 @@ fn check_server_name(name: &str) -> Result<()> {
 /// `name` and `description` from a SKILL.md's frontmatter. Only the two flat keys a
 /// skill needs, so no YAML parser: a value may be quoted, and anything else is ignored.
 fn frontmatter(body: &str) -> (Option<String>, Option<String>) {
-    let mut lines = body.lines();
+    let mut lines = body.lines().peekable();
     if lines.next().map(str::trim) != Some("---") {
         return (None, None);
     }
     let (mut name, mut description) = (None, None);
-    for line in lines {
+    while let Some(line) = lines.next() {
         if line.trim() == "---" {
             break;
+        }
+        // A continuation line of a key already read.
+        if line.starts_with([' ', '\t']) {
+            continue;
         }
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
+        let mut value = value.trim().to_string();
+        // A block (`|`, `>`, with a chomping sign or not) or a value begun on the next
+        // line: the indented lines that follow, joined, are the value.
+        if value.is_empty() || matches!(value.as_str(), "|" | ">" | "|-" | ">-" | "|+" | ">+") {
+            let mut parts = Vec::new();
+            while let Some(next) = lines.peek() {
+                if !next.starts_with([' ', '\t']) || next.trim() == "---" {
+                    break;
+                }
+                parts.push(next.trim());
+                lines.next();
+            }
+            value = parts.join(" ").trim().to_string();
+        }
         let value = value
-            .trim()
             .trim_matches(|c| c == '"' || c == '\'')
             .trim()
             .to_string();
@@ -883,6 +900,24 @@ mod tests {
         assert!(extensions
             .create_skill("fine-name-2", "Does a thing.")
             .is_ok());
+    }
+
+    #[test]
+    fn a_description_written_over_several_lines_is_read_whole() {
+        for body in [
+            "---\nname: pdf\ndescription: >\n  Read and fill\n  PDF forms.\n---\n# PDF\n",
+            "---\nname: pdf\ndescription: |-\n  Read and fill\n  PDF forms.\n---\n",
+            "---\nname: pdf\ndescription:\n  Read and fill\n  PDF forms.\nlicense: MIT\n---\n",
+        ] {
+            assert_eq!(
+                frontmatter(body),
+                (Some("pdf".into()), Some("Read and fill PDF forms.".into())),
+                "{body}"
+            );
+        }
+        // Nested keys under another key are not taken for the skill's own.
+        let nested = "---\nname: pdf\ndescription: x\nmetadata:\n  name: other\n---\n";
+        assert_eq!(frontmatter(nested), (Some("pdf".into()), Some("x".into())));
     }
 
     #[test]

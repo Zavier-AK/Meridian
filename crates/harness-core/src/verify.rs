@@ -15,6 +15,7 @@
 //! nothing actually checked is reported as **unverified**, not as low risk.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -469,11 +470,15 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
         message: String,
     }
 
+    let mut ends = HashMap::new();
     for (start, _) in text.match_indices('{') {
-        let Some(end) = matching_brace(&text[start..]) else {
+        if !ends.contains_key(&start) {
+            match_braces_from(text, start, &mut ends);
+        }
+        let Some(&Some(end)) = ends.get(&start) else {
             continue;
         };
-        let Ok(raw) = serde_json::from_str::<Raw>(&text[start..start + end + 1]) else {
+        let Ok(raw) = serde_json::from_str::<Raw>(&text[start..=end]) else {
             continue;
         };
         let Some(risk) = Risk::parse(&raw.risk_level) else {
@@ -506,32 +511,40 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
     None
 }
 
-/// Where the object starting at `text[0]` ends, skipping braces inside strings.
-fn matching_brace(text: &str) -> Option<usize> {
-    let (mut depth, mut in_string, mut escaped) = (0usize, false, false);
-    for (i, c) in text.char_indices() {
+/// Where each object opened from `text[start]` on ends, skipping braces inside strings,
+/// recorded in `ends` (`None` for one never closed). One pass serves every brace it sees
+/// outside a string, since a scan from any of them would read the rest the same way; so
+/// a reply full of `{` costs one pass, not one per brace.
+fn match_braces_from(text: &str, start: usize, ends: &mut HashMap<usize, Option<usize>>) {
+    let mut open = Vec::new();
+    let (mut in_string, mut escaped) = (false, false);
+    for (i, &byte) in text.as_bytes().iter().enumerate().skip(start) {
         if in_string {
-            match c {
+            match byte {
                 _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
+                b'\\' => escaped = true,
+                b'"' => in_string = false,
                 _ => {}
             }
             continue;
         }
-        match c {
-            '"' => in_string = true,
-            '{' => depth += 1,
-            '}' => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(i);
+        match byte {
+            b'"' => in_string = true,
+            b'{' => open.push(i),
+            b'}' => {
+                if let Some(at) = open.pop() {
+                    ends.insert(at, Some(i));
+                    if open.is_empty() {
+                        return;
+                    }
                 }
             }
             _ => {}
         }
     }
-    None
+    for at in open {
+        ends.insert(at, None);
+    }
 }
 
 pub fn reviewer_label(role_name: &str, role: &Role) -> String {
@@ -825,6 +838,29 @@ mod tests {
             "a line given as a string still counts"
         );
         assert_eq!(verdict.findings[0].severity, "high");
+    }
+
+    #[test]
+    fn a_verdict_after_a_flood_of_braces_is_found_quickly() {
+        let verdict = "{\"risk_level\": \"low\", \"summary\": \"ok\"}";
+        let started = std::time::Instant::now();
+        for noise in [
+            "{".repeat(200_000),
+            "{\"a\": ".repeat(50_000),
+            "{ \"{\" ".repeat(50_000),
+        ] {
+            let text = format!("{noise}\n{verdict}");
+            assert_eq!(parse_verdict(&text).map(|v| v.risk), Some(Risk::Low));
+            assert!(parse_verdict(&noise).is_none());
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "took {:?}",
+            started.elapsed()
+        );
+        // A nested verdict inside an object that isn't one is still found.
+        let nested = format!("{{\"review\": {verdict}}}");
+        assert_eq!(parse_verdict(&nested).map(|v| v.risk), Some(Risk::Low));
     }
 
     #[test]

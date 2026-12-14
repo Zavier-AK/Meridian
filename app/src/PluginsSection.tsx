@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import { open } from "@tauri-apps/plugin-dialog";
 import { pluginTitle, type Plugin } from "./types";
 
@@ -102,10 +102,9 @@ export default function PluginsSection({ onMakePlugin }: Props) {
 
   useEffect(() => {
     load();
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    return subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "plugins") load();
     });
-    return () => void off.then((f) => f());
   }, [load]);
 
   async function setEnabled(plugin: Plugin, enabled: boolean) {
