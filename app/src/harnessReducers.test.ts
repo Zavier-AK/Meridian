@@ -36,6 +36,35 @@ describe("reduceChat", () => {
     expect(chat).toEqual([{ kind: "assistant", text: "Hello" }]);
   });
 
+  it("keeps two text blocks in a row apart, streamed or not", () => {
+    expect(
+      chatOf([
+        ev("assistant_text", { run_id: HEAD, text: "First.", partial: false }),
+        ev("assistant_text", { run_id: HEAD, text: "Second.", partial: false }),
+      ]),
+    ).toEqual([
+      { kind: "assistant", text: "First." },
+      { kind: "assistant", text: "Second." },
+    ]);
+    const streamed = chatOf([
+      ev("assistant_text", { run_id: HEAD, text: "Fir", partial: true }),
+      ev("assistant_text", { run_id: HEAD, text: "st.", partial: true }),
+      ev("assistant_text", { run_id: HEAD, text: "First.", partial: false }),
+      ev("assistant_text", { run_id: HEAD, text: "Sec", partial: true }),
+      ev("assistant_text", { run_id: HEAD, text: "ond.", partial: true }),
+    ]);
+    expect(streamed).toEqual([
+      { kind: "assistant", text: "First." },
+      { kind: "assistant", text: "Second.", streaming: true },
+    ]);
+    expect(
+      reduceChat(streamed, ev("assistant_text", { run_id: HEAD, text: "Second.", partial: false }), { current: HEAD }),
+    ).toEqual([
+      { kind: "assistant", text: "First." },
+      { kind: "assistant", text: "Second." },
+    ]);
+  });
+
   it("shows a settled block when nothing was streamed", () => {
     expect(chatOf([ev("assistant_text", { run_id: HEAD, text: "Done.", partial: false })])).toEqual([
       { kind: "assistant", text: "Done." },

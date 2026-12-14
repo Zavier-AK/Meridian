@@ -359,7 +359,8 @@ export type ChatItem =
   | { kind: "user"; text: string; images?: string[]; attached?: number; route?: Route }
   /** Images an agent's tools returned, in a row: screenshots it took, pictures it opened. */
   | { kind: "shots"; runId: string; paths: string[] }
-  | { kind: "assistant"; text: string }
+  /** `streaming` while deltas are still arriving for this block; gone once it settles. */
+  | { kind: "assistant"; text: string; streaming?: true }
   | { kind: "tool"; name: string; toolUseId?: string; workerId?: string }
   | { kind: "notice"; text: string; tone: "info" | "warn" | "error"; planId?: string }
   /** An agent saved something to the notes. */

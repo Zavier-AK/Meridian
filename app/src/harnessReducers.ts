@@ -108,13 +108,17 @@ export function reduceChat(
     case "assistant_text": {
       if (event.run_id !== headRun.current) return prev;
 
-      // Deltas append to the open assistant bubble; a settled block replaces it only if
-      // nothing was streamed, so text is never shown twice.
+      // Each text block is its own bubble, as the history shows it. Deltas grow the block
+      // still streaming; the settled block closes it with its full text, so nothing is
+      // shown twice. A settled block with nothing streamed for it is a bubble of its own,
+      // and so is the next block's first delta: blocks never run together.
       const last = prev[prev.length - 1];
-      if (last?.kind === "assistant") {
-        if (!event.partial) return prev;
-        return [...prev.slice(0, -1), { kind: "assistant", text: last.text + event.text }];
+      const open = last?.kind === "assistant" && last.streaming ? last : null;
+      if (event.partial) {
+        if (open) return [...prev.slice(0, -1), { ...open, text: open.text + event.text }];
+        return [...prev, { kind: "assistant", text: event.text, streaming: true }];
       }
+      if (open) return [...prev.slice(0, -1), { kind: "assistant", text: event.text || open.text }];
       return [...prev, { kind: "assistant", text: event.text }];
     }
 
