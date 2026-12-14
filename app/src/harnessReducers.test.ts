@@ -152,7 +152,7 @@ describe("reduceWorkers", () => {
     }
     expect(table["w-1"].currentTool).toBe("Read");
     expect(table["w-1"].activity).toHaveLength(ACTIVITY_LIMIT);
-    expect(table["w-1"].activity.at(-1)).toEqual({ kind: "tool", name: "Read", detail: `f${ACTIVITY_LIMIT + 4}.ts` });
+    expect(table["w-1"].activity[ACTIVITY_LIMIT - 1]).toEqual({ kind: "tool", name: "Read", detail: `f${ACTIVITY_LIMIT + 4}.ts` });
   });
 
   it("clears the old result when a worker is sent back", () => {

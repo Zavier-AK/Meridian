@@ -83,7 +83,7 @@ describe("SideChat", () => {
 
   it("asks a question routed to it once, not again on re-render", async () => {
     onInvoke("side_chat_history", state([]));
-    onInvoke("side_chat_ask", (args) => state([{ from: "you", text: String(args?.text) }, { from: "side", text: "ok" }]));
+    onInvoke("side_chat_ask", (args: Record<string, unknown> | undefined) => state([{ from: "you", text: String(args?.text) }, { from: "side", text: "ok" }]));
     const ask = { text: "quick one", at: 1 };
     const { rerender, onClose, onHandOff } = setup({ ask });
     await screen.findByText("ok");
@@ -101,7 +101,7 @@ describe("SideChat", () => {
 
   it("doesn't show one project's history in another after a quick switch", async () => {
     const slow = deferred<ReturnType<typeof state>>();
-    onInvoke("side_chat_history", (args) =>
+    onInvoke("side_chat_history", (args: Record<string, unknown> | undefined) =>
       args?.projectRoot === "/a" ? slow.promise : state([{ from: "side", text: "about b" }]),
     );
     const { rerender, onClose, onHandOff } = setup();
