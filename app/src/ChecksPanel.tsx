@@ -8,6 +8,7 @@ type Checks = {
   escalate_to: string | null;
   timeout_secs: number;
   fix_rounds: number;
+  cross_review: boolean;
   max_parallel_workers: number;
   worker_timeout_mins: number;
   budget_tokens_5h: number | null;
@@ -136,6 +137,14 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             max={5}
             value={draft.fix_rounds}
             onChange={(event) => update({ fix_rounds: Math.min(5, Math.max(0, Number(event.target.value) || 0)) })}
+          />
+        </label>
+        <label title="When the reviewer comes from the same vendor as the model that wrote the change, another vendor's reviewer looks instead, if one can run (Codex installed, say). A thorough change with no reviewer gets one too.">
+          Other vendor reviews
+          <input
+            type="checkbox"
+            checked={draft.cross_review}
+            onChange={(event) => update({ cross_review: event.target.checked })}
           />
         </label>
       </div>
