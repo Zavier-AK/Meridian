@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import type { Flow, Plan, ProjectView, Worker } from "./types";
 import type { InboxItem } from "./Inbox";
 import { projectColour } from "./ProjectRail";
+import { useEscape } from "./useEscape";
 
 type Props = {
   workers: Worker[];
@@ -167,12 +168,7 @@ export default function FlowView({ workers, flows, items, projects, homeRoot, he
     return () => clearInterval(timer);
   }, [latest]);
 
-  useEffect(() => {
-    if (!openPin) return;
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setOpenPin(null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openPin]);
+  useEscape(() => setOpenPin(null), openPin !== null);
 
   const freshWorkers = useMemo(
     () => new Set(flows.filter((f) => now - f.at < PULSE_MS && f.workerId).map((f) => f.workerId!)),

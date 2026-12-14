@@ -879,6 +879,10 @@ export default function App() {
     const overlayOpen = Boolean(selectedWorker) || limitsOpen;
 
     function onKey(event: KeyboardEvent) {
+      // Already handled where it happened: the composer stopping a turn itself, or a
+      // card or panel closing on Escape. Doing it again here stopped the turn twice, or
+      // stopped it when the person only meant to close something.
+      if (event.defaultPrevented) return;
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
