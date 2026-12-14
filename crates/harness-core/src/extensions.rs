@@ -114,6 +114,12 @@ pub struct ImportReport {
 pub struct WorkerExtras {
     pub plugin_dir: Option<PathBuf>,
     pub mcp_servers: BTreeMap<String, serde_json::Value>,
+    /// Replaces the CLI's own system prompt, which is written for a coding agent. For a
+    /// run that is not one (the router, the side chat), it is thousands of tokens of
+    /// instructions about tools it doesn't have, paid on every uncached request.
+    pub system_prompt: Option<String>,
+    /// Not saved to disk: a run nobody will ever resume (the router's one-line answer).
+    pub ephemeral: bool,
 }
 
 impl WorkerExtras {
@@ -428,6 +434,7 @@ impl Extensions {
         Ok(WorkerExtras {
             plugin_dir: self.build_plugin(&state, &crate::plugins::skill_dirs(plugins))?,
             mcp_servers,
+            ..Default::default()
         })
     }
 }
