@@ -86,13 +86,7 @@ pub fn load_from(path: &Path) -> OpenProjects {
 }
 
 pub fn save_to(path: &Path, open: &OpenProjects) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let text = serde_json::to_string_pretty(open).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::atomic::write_json(path, open)
 }
 
 #[cfg(test)]

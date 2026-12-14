@@ -5,6 +5,7 @@
 //! commands the UI calls. Keeping it this small is what lets the same engine be driven
 //! headlessly by `harness-cli` and tested without a desktop.
 
+mod atomic;
 mod commands;
 mod events;
 mod open_projects;
