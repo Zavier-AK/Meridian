@@ -101,6 +101,27 @@ fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) -> Vec<Har
     out
 }
 
+/// How long a test waits for something that should happen soon. Generous: on a loaded
+/// machine a worktree, a `git merge` and a mock run can take seconds, and a wait that
+/// succeeds returns as soon as it does.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until `check` holds, polling; panic saying `what` if it never does.
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !check().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never happened: {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
 #[tokio::test]
 async fn delegation_runs_a_worker_and_reports_its_diff() {
     let mut f = fixture().await;
@@ -698,7 +719,9 @@ async fn stopping_a_worker_kills_it_and_keeps_its_partial_work() {
         }
     });
 
-    // Wait until it is actually running, then stop it.
+    // Wait until it is actually running and has written its file, then stop it. Waited
+    // for, not slept on: a fixed pause lost the race on a loaded machine.
+    let deadline = std::time::Instant::now() + PATIENCE;
     let worker_id = loop {
         if let Some(worker) = harness
             .workers()
@@ -708,10 +731,19 @@ async fn stopping_a_worker_kills_it_and_keeps_its_partial_work() {
         {
             break worker.id;
         }
+        assert!(std::time::Instant::now() < deadline, "the worker never ran");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
-    // Give the mock a moment to write its file before the stop lands.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let written = f
+        .root
+        .join(".harness/worktrees")
+        .join(&worker_id)
+        .join("half-done.txt");
+    eventually("the worker writes its file", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
     assert!(
         harness.cancel_worker(&worker_id).await,
         "a running worker should accept a stop"
@@ -1277,13 +1309,14 @@ use harness_core::autonomy::Autonomy;
 
 /// Wait for a worker to reach a terminal status.
 async fn finished(f: &Fixture, worker_id: &str) -> harness_core::engine::WorkerRecord {
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while std::time::Instant::now() < deadline {
         if let Some(record) = f.harness.worker(worker_id).await {
             if record.status.is_terminal() {
                 return record;
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("{worker_id} did not finish");
 }
@@ -1464,13 +1497,10 @@ async fn land_most_takes_medium_risk_that_land_safe_would_not() {
     f.harness.request_merge(&record.id).await.unwrap();
     let (_, report) = verification_of(&mut f, &record.id).await;
     assert_eq!(report.risk, Risk::Medium);
-    for _ in 0..50 {
-        if f.harness.pending_merges().await.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(f.harness.pending_merges().await.is_empty());
+    eventually("it lands by itself", || async {
+        f.harness.pending_merges().await.is_empty()
+    })
+    .await;
     assert!(f.root.join("src/lib.rs").exists());
 }
 
@@ -1989,16 +2019,13 @@ async fn a_night_shift_can_be_stopped() {
 }
 
 async fn checks_settle(harness: &Harness, worker_id: &str) {
-    for _ in 0..200 {
-        if matches!(
+    eventually(&format!("checks on {worker_id} finish"), || async {
+        matches!(
             harness.verification(worker_id).await,
             Some(harness_core::engine::VerificationState::Done { .. })
-        ) {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("checks on {worker_id} never finished");
+        )
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2451,13 +2478,14 @@ async fn workers_past_the_parallel_limit_wait_their_turn() {
         .await
         .unwrap();
 
-    // The first takes the only slot; the second stays queued behind it.
-    for _ in 0..100 {
-        if f.harness.worker(&slow).await.unwrap().status == WorkerStatus::Running {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    // The first takes the only slot (it is writing in its worktree); the second stays
+    // queued behind it.
+    let written = f.root.join(".harness/worktrees").join(&slow).join("a.txt");
+    eventually("the first runs", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(
         f.harness.worker(&next).await.unwrap().status,
@@ -2880,20 +2908,13 @@ async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
         .delegate_async("builder", "WRITE:a.txt:a", vec![])
         .await
         .unwrap();
-    let mut held = None;
-    for _ in 0..100 {
-        if let Some(record) = f.harness.worker(&id).await {
-            if record.status == WorkerStatus::Held {
-                held = Some(record);
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(
-        held.is_some(),
-        "a Claude builder should wait for the window"
-    );
+    eventually("a Claude builder waits for the window", || async {
+        f.harness
+            .worker(&id)
+            .await
+            .is_some_and(|r| r.status == WorkerStatus::Held)
+    })
+    .await;
     let said = drain(&mut f.events).into_iter().find_map(|e| match e {
         HarnessEvent::WorkerHeld {
             worker_id,
@@ -3090,20 +3111,14 @@ async fn background_work_is_proposed_for_review_when_it_finishes() {
         .await
         .unwrap();
     finished(&f, &id).await;
-    let mut proposed = false;
-    for _ in 0..200 {
-        if f.harness
+    eventually("waiting for review without anyone asking", || async {
+        f.harness
             .pending_merges()
             .await
             .iter()
             .any(|(w, _)| w == &id)
-        {
-            proposed = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(proposed, "waiting for review without anyone asking");
+    })
+    .await;
 
     // Proposing it again is harmless, and it is put in front of the person once.
     f.harness.request_merge(&id).await.unwrap();
