@@ -36,8 +36,15 @@ export default function SideChat({
   const rootRef = useRef(projectRoot);
   rootRef.current = projectRoot;
 
+  // One question at a time. A question the router sends while another is being answered
+  // waits its turn here rather than being lost; one typed then stays in the box.
+  const askingRef = useRef(false);
+  const queued = useRef<string[]>([]);
+
   useEffect(() => {
     let current = true;
+    // Questions routed here for the last project aren't this one's to ask.
+    queued.current = [];
     setMessages([]);
     setError(null);
     void invoke<SideChatState>("side_chat_history", { projectRoot })
@@ -67,8 +74,13 @@ export default function SideChat({
 
   async function ask(given?: string) {
     const text = (given ?? draft).trim();
-    if (!text || asking) return;
+    if (!text) return;
+    if (askingRef.current) {
+      if (given !== undefined) queued.current.push(text);
+      return;
+    }
     if (given === undefined) setDraft("");
+    askingRef.current = true;
     setError(null);
     setAsking(true);
     setMessages((prev) => [...prev, { from: "you", text }]);
@@ -79,9 +91,16 @@ export default function SideChat({
     } catch (err) {
       if (rootRef.current === askedIn) setError(String(err));
     } finally {
+      askingRef.current = false;
       setAsking(false);
+      // The next waiting question, asked by the latest render's `ask`, so it goes to the
+      // project in view now.
+      const next = queued.current.shift();
+      if (next !== undefined) void askRef.current(next);
     }
   }
+  const askRef = useRef(ask);
+  askRef.current = ask;
 
   async function clear() {
     await invoke("side_chat_clear", { projectRoot }).catch(() => undefined);

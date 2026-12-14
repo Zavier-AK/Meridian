@@ -91,6 +91,25 @@ describe("SideChat", () => {
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "side_chat_ask")).toHaveLength(1);
   });
 
+  it("asks a question routed to it while another is being answered once that one is done", async () => {
+    onInvoke("side_chat_history", state([]));
+    const first = deferred<ReturnType<typeof state>>();
+    const asked: string[] = [];
+    onInvoke("side_chat_ask", (args: Record<string, unknown> | undefined) => {
+      asked.push(String(args?.text));
+      return asked.length === 1
+        ? first.promise
+        : state([{ from: "you", text: "one" }, { from: "side", text: "first" }, { from: "you", text: "two" }, { from: "side", text: "second" }]);
+    });
+    const { rerender, onClose, onHandOff } = setup({ ask: { text: "one", at: 1 } });
+    await waitFor(() => expect(asked).toEqual(["one"]));
+    rerender(<SideChat projectRoot="/a" onClose={onClose} onHandOff={onHandOff} ask={{ text: "two", at: 2 }} />);
+    expect(asked).toEqual(["one"]);
+    await act(async () => first.resolve(state([{ from: "you", text: "one" }, { from: "side", text: "first" }])));
+    await waitFor(() => expect(asked).toEqual(["one", "two"]));
+    expect(await screen.findByText("second")).toBeInTheDocument();
+  });
+
   it("hands the last question and answer to the head agent", async () => {
     onInvoke("side_chat_history", state([{ from: "you", text: "Q" }, { from: "side", text: "A" }]));
     const { onHandOff } = setup();
