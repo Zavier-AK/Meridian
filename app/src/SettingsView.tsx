@@ -53,7 +53,15 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
   // A font tried but not saved goes back when Settings closes.
   const savedFont = useRef<string | null>(null);
   savedFont.current = saved?.font ?? null;
-  useEffect(() => () => applyFont(savedFont.current), []);
+  // Nothing to go back to before the settings have loaded (and StrictMode runs this
+  // cleanup once on mount): putting the default font on then would also overwrite the
+  // remembered one.
+  useEffect(
+    () => () => {
+      if (savedFont.current !== null) applyFont(savedFont.current);
+    },
+    [],
+  );
 
   // Colours apply as they're picked; unsaved ones go back when Settings closes.
   const savedTheme = useRef<AppSettings | null>(null);
@@ -101,7 +109,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
     }
   }
 
-  const update = (patch: Partial<AppSettings>) => setSettings({ ...settings, ...patch });
+  // From the latest state, so two changes in one tick (or one made after a folder
+  // dialog closes) can't undo each other.
+  const update = (patch: Partial<AppSettings>) => setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
   const router = settings.router ?? { enabled: true, use_model: true, questions_to_side_chat: true };
 
   return (
@@ -417,7 +427,9 @@ export default function SettingsView({ onSaved, onClose, project, watch }: Props
 
       <BackgroundSection
         background={settings.background ?? BACKGROUND_DEFAULTS}
-        onChange={(change) => update({ background: { ...(settings.background ?? BACKGROUND_DEFAULTS), ...change } })}
+        onChange={(change) =>
+          setSettings((prev) => (prev ? { ...prev, background: { ...(prev.background ?? BACKGROUND_DEFAULTS), ...change } } : prev))
+        }
       />
 
       <div className="actions">
