@@ -89,6 +89,27 @@ describe("App", () => {
     expect(await screen.findByText("Add a dark mode toggle")).toBeInTheDocument();
   });
 
+  it("removes a closed project from the sidebar and goes back to everything", async () => {
+    const projects: ProjectView[] = [
+      { project_root: HOME, name: "Meridian Home", active: false, live: true, running_workers: 0, pending_merges: 0, home: true },
+      { project_root: ALPHA, name: "alpha", active: true, live: true, running_workers: 0, pending_merges: 0, home: false },
+    ];
+    launch({ projects });
+    onInvoke("close_project", () => {
+      projects.splice(1, 1);
+      projects[0] = { ...projects[0], active: true };
+      return null;
+    });
+    const alpha = await screen.findByRole("button", { name: /^alpha,/ });
+    await act(async () => alpha.click());
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("focus_project", { project: ALPHA }));
+    await act(async () => screen.getByRole("button", { name: "Remove alpha" }).click());
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^alpha,/ })).not.toBeInTheDocument());
+    expect(invokeMock).toHaveBeenCalledWith("close_project", { project: ALPHA });
+    // The project in view went away, so the view goes back to home.
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("focus_project", { project: HOME }));
+  });
+
   it("drops every subscription when the window goes away", async () => {
     const { unmount } = launch();
     await allWork();
