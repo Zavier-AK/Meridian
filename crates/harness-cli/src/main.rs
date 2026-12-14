@@ -15,6 +15,8 @@ use harness_core::roles::RoleRegistry;
 use harness_core::store::Store;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+
+mod eval;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How long a single orchestrator turn may run before the driver gives up on it.
@@ -214,6 +216,10 @@ enum Command {
         #[arg(long, default_value = "")]
         about: String,
     },
+
+    /// Score the harness on the frozen task set in `evals/tasks`: each task is run in a
+    /// scratch repository, several times, and checked. See `evals/README.md`.
+    Eval(eval::EvalArgs),
 
     /// Token totals for the rolling window that governs a subscription.
     Usage {
@@ -559,18 +565,28 @@ async fn drain(renderer: tokio::task::JoinHandle<()>) {
 }
 
 async fn build_harness(cli: &Cli, events: harness_core::agents::EventSink) -> Result<Arc<Harness>> {
+    build_harness_in(cli, &cli.project, cli.db.as_deref(), events).await
+}
+
+/// [`build_harness`] for another project and database than the command line's: the
+/// eval runner makes one per run, each in a scratch repository with its own store.
+async fn build_harness_in(
+    cli: &Cli,
+    project: &std::path::Path,
+    db: Option<&std::path::Path>,
+    events: harness_core::agents::EventSink,
+) -> Result<Arc<Harness>> {
     let registry = RoleRegistry::load(&cli.roles)
         .with_context(|| format!("loading roles from {}", cli.roles.display()))?;
 
-    let store = match &cli.db {
+    let store = match db {
         Some(path) => Store::open(path)?,
         None => Store::in_memory()?,
     };
 
-    let project = cli
-        .project
+    let project = project
         .canonicalize()
-        .unwrap_or_else(|_| cli.project.clone());
+        .unwrap_or_else(|_| project.to_path_buf());
     let session_id = format!("s-{}", uuid_like());
     store.create_session(&session_id, None, &project.display().to_string())?;
 
@@ -987,6 +1003,11 @@ async fn main() -> Result<()> {
         return voice(words.as_deref(), *eval, *laya, *threshold, sidecar.clone()).await;
     }
 
+    // Each run builds its own harness, in its own scratch repository.
+    if let Command::Eval(args) = &cli.command {
+        return eval::run(&cli, args).await;
+    }
+
     // Refused before a harness (and a session in the database) is made for nothing.
     if let Command::Night { tasks, metric, .. } = &cli.command {
         if tasks.is_empty() && metric.is_none() {
@@ -998,7 +1019,7 @@ async fn main() -> Result<()> {
     let harness = build_harness(&cli, tx).await?;
 
     match &cli.command {
-        Command::Hook { .. } | Command::Voice { .. } => {
+        Command::Hook { .. } | Command::Voice { .. } | Command::Eval(_) => {
             unreachable!("handled before the harness is built")
         }
 

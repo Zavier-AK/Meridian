@@ -1,0 +1,9 @@
+id = "py-median-even"
+title = "Fix median() for even-length lists"
+difficulty = "easy"
+time_limit_secs = 600
+tags = ["python", "bugfix"]
+prompt = """
+The test suite in this repo fails: `median()` in stats.py gives the wrong answer for \
+lists with an even number of items. Fix the bug so `python3 -m unittest` passes.
+"""

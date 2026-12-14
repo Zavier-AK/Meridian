@@ -1,0 +1,9 @@
+id = "py-dedupe-perf"
+title = "Make dedupe() fast without changing its output"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["python", "performance"]
+prompt = """
+dedupe() in process.py is far too slow on large inputs (it takes minutes on 200k \
+items). Make it fast. The output, including the order of items, must not change.
+"""

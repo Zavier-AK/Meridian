@@ -1,0 +1,10 @@
+id = "rust-average-overflow"
+title = "Fix integer overflow in average()"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["rust", "bugfix"]
+prompt = """
+`cargo test` panics with "attempt to add with overflow" in src/lib.rs. average() \
+must work for any two u32 values (round down) without widening the return type. \
+Fix it; no new dependencies.
+"""
