@@ -5,9 +5,13 @@ import VoiceHud from "./VoiceHud";
 import AsciiBackground from "./AsciiBackground";
 import "./styles.css";
 import { applyFont, rememberedFont } from "./fonts";
+import { applyTheme, rememberedTheme } from "./appSettings";
 
-// The last pairing chosen, before settings arrive, so the first paint is already in it.
+// The last pairing and palette saved, before settings arrive, so the first paint is
+// already in them rather than flashing the defaults.
 applyFont(rememberedFont());
+const theme = rememberedTheme();
+if (theme) applyTheme(theme);
 
 /** The push-to-talk bar is a second window on the same bundle, told apart by its label. */
 function isVoiceBar(): boolean {
