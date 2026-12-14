@@ -67,23 +67,28 @@ function Provider({ quota, spent }: { quota: ProviderQuota; spent?: UsageRow }) 
         {quota.state === "stale" && <span className="quota-age"> · last known</span>}
       </h3>
 
-      {quota.windows.map((window) => (
-        <div className="quota-window" key={window.label}>
-          <div className="quota-row">
-            <span>{window.label}</span>
-            <span className="mono">{window.used_percent.toFixed(0)}% used</span>
+      {quota.windows.map((window) => {
+        // A vendor that can't say sends no number (the shell's NaN arrives as null):
+        // shown as unknown, never as a crash or "NaN% used".
+        const used = Number.isFinite(window.used_percent) ? window.used_percent : null;
+        return (
+          <div className="quota-window" key={window.label}>
+            <div className="quota-row">
+              <span>{window.label}</span>
+              <span className="mono">{used === null ? "unknown" : `${used.toFixed(0)}% used`}</span>
+            </div>
+            <div className="quota-bar">
+              <div
+                className={`quota-fill ${used !== null && used >= 80 ? "high" : ""}`}
+                style={{ width: `${Math.min(100, Math.max(0, used ?? 0))}%` }}
+              />
+            </div>
+            {window.resets_at && (
+              <p className="muted quota-reset">resets {relative(window.resets_at)}</p>
+            )}
           </div>
-          <div className="quota-bar">
-            <div
-              className={`quota-fill ${window.used_percent >= 80 ? "high" : ""}`}
-              style={{ width: `${Math.min(100, Math.max(0, window.used_percent))}%` }}
-            />
-          </div>
-          {window.resets_at && (
-            <p className="muted quota-reset">resets {relative(window.resets_at)}</p>
-          )}
-        </div>
-      ))}
+        );
+      })}
 
       {quota.state === "missing" && <p className="muted quota-note">{quota.note}</p>}
 
@@ -106,11 +111,13 @@ function spentUsage(row: UsageRow) {
   };
 }
 
-function relative(unixSeconds: number): string {
-  const seconds = unixSeconds - Date.now() / 1000;
+/** "in 2h 5m", rounded to the minute first so it never reads "in 1h 60m". */
+export function relative(unixSeconds: number, now = Date.now() / 1000): string {
+  const seconds = unixSeconds - now;
   if (seconds <= 0) return "now";
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.round((seconds % 3600) / 60);
+  const total = Math.max(1, Math.round(seconds / 60));
+  const hours = Math.floor(total / 60);
+  const minutes = total % 60;
   if (hours >= 24) return `in ${Math.round(hours / 24)}d`;
   if (hours > 0) return `in ${hours}h ${minutes}m`;
   return `in ${minutes}m`;
