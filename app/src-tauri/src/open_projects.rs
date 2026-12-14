@@ -200,7 +200,11 @@ mod tests {
             active: Some(gone),
         };
         let after = before.existing();
-        assert_eq!(after.projects, vec![here]);
+        // Kept as its key: on a Mac the temporary folder is behind a symlink.
+        assert_eq!(
+            after.projects,
+            vec![crate::commands::sessions::project_key(&here)]
+        );
         assert_eq!(after.active, None);
     }
 
