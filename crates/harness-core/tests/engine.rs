@@ -77,9 +77,7 @@ async fn fixture_with(roles: &str) -> Fixture {
 
     let (tx, events) = tokio::sync::mpsc::unbounded_channel();
     let store = Store::in_memory().unwrap();
-    store
-        .create_session("s1", None, &root.display().to_string())
-        .unwrap();
+    store.create_session("s1", None, &store_key(&root)).unwrap();
 
     let registry = RoleRegistry::from_toml(roles).unwrap();
     let workspaces = Workspaces::with_setup(root.clone(), registry.worktree.clone());
@@ -2343,7 +2341,7 @@ async fn reopen(root: &std::path::Path, db: &std::path::Path, session: &str) -> 
     let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
     let store = Store::open(db).unwrap();
     store
-        .create_session(session, None, &root.display().to_string())
+        .create_session(session, None, &store_key(root))
         .unwrap();
     Arc::new(Harness::new(
         RoleRegistry::from_toml(ROLES).unwrap(),
@@ -3398,4 +3396,13 @@ async fn a_head_conversation_too_large_to_carry_starts_fresh_with_a_recap() {
     assert!(recap.contains("You have shop open."), "{recap}");
     assert_eq!(harness.resumable_backend_session().await.unwrap(), None);
     assert!(!harness.head_needs_fresh_start().await);
+}
+
+/// The store keys a project by its canonical path, as the app and CLI do. A temp dir
+/// on macOS sits under /var, a link to /private/var, so the raw path would miss.
+fn store_key(root: &std::path::Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string()
 }

@@ -127,7 +127,7 @@ impl Project {
         let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
         let store = Store::open(&self.db).unwrap();
         store
-            .create_session(session, None, &self.root.display().to_string())
+            .create_session(session, None, &store_key(&self.root))
             .unwrap();
         let registry = RoleRegistry::from_toml(&self.roles).unwrap();
         let workspaces = Workspaces::with_setup(self.root.clone(), registry.worktree.clone());
@@ -356,7 +356,7 @@ async fn c1_state_read_after_a_reopen_matches_what_happened() {
     {
         let store = Store::open(&p.db).unwrap();
         store
-            .create_session("s1b", None, &p.root.display().to_string())
+            .create_session("s1b", None, &store_key(&p.root))
             .unwrap();
         store
             .append_event(
@@ -1102,7 +1102,7 @@ async fn c4_an_older_database_without_queued_events_still_opens() {
     let plan = {
         let store = Store::open(&p.db).unwrap();
         store
-            .create_session("old", None, &p.root.display().to_string())
+            .create_session("old", None, &store_key(&p.root))
             .unwrap();
         let events = [
             HarnessEvent::WorkerHeld {
@@ -1555,4 +1555,13 @@ async fn c7_permission_rules_and_trust_persist() {
     assert!(!harness_core::orchestrator::standing_approvals(&p.root)
         .iter()
         .any(|r| r == "Bash(git status)"));
+}
+
+/// The store keys a project by its canonical path, as the app and CLI do. A temp dir
+/// on macOS sits under /var, a link to /private/var, so the raw path would miss.
+fn store_key(root: &std::path::Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string()
 }
