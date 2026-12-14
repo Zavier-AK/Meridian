@@ -108,10 +108,10 @@ impl Harness {
             if plan.status != PlanStatus::Draft {
                 bail!(
                     "the plan is already {}",
-                    if plan.status == PlanStatus::Running {
-                        "running"
-                    } else {
-                        "over"
+                    match plan.status {
+                        PlanStatus::Running => "running",
+                        PlanStatus::Paused => "under way (it is paused; run it to carry on)",
+                        _ => "over",
                     }
                 );
             }
@@ -140,7 +140,7 @@ impl Harness {
             let plan = plans
                 .get_mut(plan_id)
                 .with_context(|| format!("no plan `{plan_id}`"))?;
-            if plan.status == PlanStatus::Running {
+            if matches!(plan.status, PlanStatus::Running | PlanStatus::Paused) {
                 for step in plan.steps.iter_mut().filter(|s| s.worker_id.is_none()) {
                     step.state = StepState::Skipped;
                     step.note = Some("the plan was stopped".into());
@@ -156,21 +156,38 @@ impl Harness {
     /// Run a plan the person approved — with their edits, if they sent any. Independent
     /// steps start together; a step with dependencies starts once they have all landed.
     /// Running the plan is the approval, so steps start even under the `Ask` level.
+    ///
+    /// A plan paused by Meridian closing carries on from where it stopped: what landed
+    /// stays landed, and steps not yet started start as their turn comes. Its steps can't
+    /// be edited any more: `steps`, if given, must be the plan's own.
     pub async fn run_plan(
         self: &Arc<Self>,
         plan_id: &str,
         steps: Option<Vec<crate::plan::StepInput>>,
     ) -> Result<()> {
         use crate::plan::PlanStatus;
-        if let Some(steps) = steps {
-            self.edit_plan(plan_id, steps).await?;
+        let paused: Option<Vec<crate::plan::StepInput>> = self
+            .plans
+            .read()
+            .await
+            .get(plan_id)
+            .filter(|plan| plan.status == PlanStatus::Paused)
+            .map(|plan| plan.steps.iter().map(|s| s.input.clone()).collect());
+        match (steps, paused) {
+            (Some(steps), Some(current)) if steps != current => {
+                bail!("a paused plan carries on as it was; its steps can't be edited now")
+            }
+            (Some(steps), None) => {
+                self.edit_plan(plan_id, steps).await?;
+            }
+            _ => {}
         }
         let plan = {
             let mut plans = self.plans.write().await;
             let plan = plans
                 .get_mut(plan_id)
                 .with_context(|| format!("no plan `{plan_id}`"))?;
-            if plan.status != PlanStatus::Draft {
+            if !matches!(plan.status, PlanStatus::Draft | PlanStatus::Paused) {
                 bail!("the plan has already been run or dropped");
             }
             plan.status = PlanStatus::Running;
@@ -193,7 +210,8 @@ impl Harness {
             let Some(mut plan) = self.plans.read().await.get(&plan_id).cloned() else {
                 return;
             };
-            if plan.status != PlanStatus::Running {
+            // A closed project's plans stand still; the next open pauses them.
+            if plan.status != PlanStatus::Running || self.is_closed() {
                 return;
             }
             let before = plan.clone();
@@ -221,7 +239,7 @@ impl Harness {
                             if !handover.is_empty() {
                                 input.task = format!("{}\n\n{handover}", input.task.trim_end());
                             }
-                            self.start_step(worker_id, input);
+                            self.start_step(worker_id, &plan.id, input);
                         }
                     },
                     Some(worker_id) => {
@@ -323,7 +341,10 @@ impl Harness {
             let plan = plans
                 .get_mut(plan_id)
                 .with_context(|| format!("no plan `{plan_id}`"))?;
-            if !matches!(plan.status, PlanStatus::Running | PlanStatus::Finished) {
+            if !matches!(
+                plan.status,
+                PlanStatus::Running | PlanStatus::Finished | PlanStatus::Paused
+            ) {
                 bail!("the plan isn't running");
             }
             let index = plan
@@ -356,8 +377,11 @@ impl Harness {
                     step.note = None;
                 }
             }
+            // A paused plan stays paused: the step runs when the person runs the plan.
             let restart = plan.status == PlanStatus::Finished;
-            plan.status = PlanStatus::Running;
+            if plan.status != PlanStatus::Paused {
+                plan.status = PlanStatus::Running;
+            }
             (plan.clone(), restart)
         };
         self.record(HarnessEvent::PlanUpdated { plan }).await;
@@ -369,9 +393,24 @@ impl Harness {
         Ok(())
     }
 
-    fn start_step(self: &Arc<Self>, worker_id: String, step: crate::plan::StepInput) {
+    fn start_step(
+        self: &Arc<Self>,
+        worker_id: String,
+        plan_id: &str,
+        step: crate::plan::StepInput,
+    ) {
         let harness = Arc::clone(self);
+        let plan_id = plan_id.to_string();
         tokio::spawn(async move {
+            harness
+                .record_queued(
+                    &worker_id,
+                    &step.role,
+                    &step.task,
+                    &step.context_files,
+                    Some((&plan_id, &step.id)),
+                )
+                .await;
             match harness
                 .run_delegation(
                     worker_id.clone(),
@@ -390,6 +429,96 @@ impl Harness {
                 }
             }
         });
+    }
+
+    /// A plan that was running when Meridian closed, as it comes back: paused. What
+    /// finished keeps its state and worker; a step whose worker never started (queued or
+    /// held) goes back in line, to be queued afresh when the plan runs again; a step whose
+    /// worker was cut off mid-run has failed, and can be retried.
+    pub(super) async fn paused_after_restart(
+        &self,
+        mut plan: crate::plan::Plan,
+    ) -> crate::plan::Plan {
+        use crate::plan::{PlanStatus, StepState};
+        plan.status = PlanStatus::Paused;
+        for step in plan.steps.iter_mut() {
+            if step.state.is_final() {
+                continue;
+            }
+            let Some(worker_id) = step.worker_id.clone() else {
+                step.state = StepState::Planned;
+                continue;
+            };
+            // Its work came back with it — a branch, a review waiting.
+            if self.worker(&worker_id).await.is_some()
+                || self.pending_merges.read().await.contains_key(&worker_id)
+            {
+                let (state, note) = self.step_state(&worker_id).await;
+                step.state = state;
+                if note.is_some() {
+                    step.note = note;
+                }
+                continue;
+            }
+            let history = self
+                .store
+                .lock()
+                .await
+                .worker_history(&worker_id)
+                .unwrap_or_default();
+            let landed = history.iter().rev().find_map(|e| match e {
+                HarnessEvent::MergeLanded { .. } => Some(true),
+                HarnessEvent::MergeReverted { .. } => Some(false),
+                _ => None,
+            });
+            let started = history
+                .iter()
+                .any(|e| matches!(e, HarnessEvent::WorkerSpawned { .. }));
+            let finished = history.iter().rev().find_map(|e| match e {
+                HarnessEvent::WorkerFinished {
+                    summary,
+                    diff,
+                    is_error,
+                    ..
+                } => Some((
+                    summary.lines().next().unwrap_or_default().to_string(),
+                    diff.as_ref().is_some_and(|d| d.files_changed > 0),
+                    *is_error,
+                )),
+                _ => None,
+            });
+            if landed == Some(true) {
+                step.state = StepState::Landed;
+            } else if !started {
+                step.worker_id = None;
+                step.state = StepState::Planned;
+                step.note = None;
+            } else {
+                match finished {
+                    Some((summary, false, false)) => {
+                        step.state = StepState::Landed;
+                        step.note = Some(summary);
+                    }
+                    Some((summary, _, true)) => {
+                        step.state = StepState::Failed;
+                        step.note = Some(summary);
+                    }
+                    Some((_, true, false)) => {
+                        step.state = StepState::Failed;
+                        step.note = Some("its change is no longer waiting for review".into());
+                    }
+                    None => {
+                        step.state = StepState::Failed;
+                        step.note = Some(
+                            "Meridian closed while this step was running; retry it to run \
+                             it again"
+                                .into(),
+                        );
+                    }
+                }
+            }
+        }
+        plan
     }
 
     /// A started step's lane, read from its worker and its merge.

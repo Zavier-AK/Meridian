@@ -47,7 +47,8 @@ impl Harness {
     /// copy of Meridian is still using.
     ///
     /// Work that was approved but hadn't started — queued for a slot, or held for the
-    /// usage window — is queued (or held) again and starts as it would have.
+    /// usage window — is queued (or held) again and starts as it would have. A plan that
+    /// was running comes back paused, to be run again by the person.
     pub async fn restore(self: &Arc<Self>) -> Result<usize> {
         let branches = self.workspaces.harness_branches().await?;
         let mut restored = 0;
@@ -284,6 +285,27 @@ impl Harness {
                     .entry(draft.id.clone())
                     .or_insert_with(|| draft.clone());
             }
+        }
+        // One that was running (or already paused) comes back paused: nothing moves until
+        // the person runs it again.
+        for id in &order {
+            let Some(plan) = latest.get(id) else {
+                continue;
+            };
+            if !matches!(
+                plan.status,
+                crate::plan::PlanStatus::Running | crate::plan::PlanStatus::Paused
+            ) || self.plans.read().await.contains_key(id)
+            {
+                continue;
+            }
+            let paused = self.paused_after_restart(plan.clone()).await;
+            self.plans
+                .write()
+                .await
+                .insert(paused.id.clone(), paused.clone());
+            self.record(HarnessEvent::PlanUpdated { plan: paused })
+                .await;
         }
         Ok(restored)
     }

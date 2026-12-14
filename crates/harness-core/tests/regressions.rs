@@ -8,7 +8,7 @@
 //! | 1     | Reporting task states it never checked          | `c1_*`: worker list, snapshot and plan steps follow what really happened; a reopened engine reports the same |
 //! | 2     | Leaving capacity idle                           | `c2_*`: a freed slot is taken at once; the limit is kept but filled; held or failed work doesn't sit on a slot |
 //! | 3     | Rate-limit retries with no stop                 | `c3_*`: a released hold isn't held again; a rate-limited failure isn't retried by itself; shedding is one hop and lifts |
-//! | 4     | Queued work lost on restart                     | `c4_*`: reviews, findings, approvals waiting, queued and held workers and draft plans come back after a reopen |
+//! | 4     | Queued work lost on restart                     | `c4_*`: reviews, findings, approvals waiting, queued and held workers and draft and running plans come back after a reopen |
 //! | 5     | Stale cards left open                           | `c5_*`: landed, rejected, declined, stopped, started and dismissed items leave, and stay gone after a reopen |
 //! | 6     | Asking for clicks a standing rule already covers | `c6_*`: an "always" rule starts the next head agent approved; the dial off Ask asks nothing |
 //! | 7     | Agreed rules never saved                        | `c7_*`: autonomy, role assignments, role tools, permission rules and trust persist |
@@ -924,12 +924,13 @@ async fn c4_a_held_worker_can_be_released_after_a_restart() {
     stop(&h, &slow).await;
 }
 
-/// A plan that was running when the app closed: its unstarted steps are lost with it.
+/// A plan that was running when the app closed comes back paused, as far as it had got:
+/// the step cut off mid-run has failed and can be retried, the step after it is still to
+/// come, and nothing moves until the person runs the plan again.
 #[tokio::test]
-#[ignore = "gap: running plans live only in memory; after a restart the plan and its unstarted steps are gone (its finished steps' branches come back as loose workers). Resuming a running plan needs a decision on re-driving it unattended"]
 async fn c4_a_running_plan_survives_a_restart() {
     let p = Project::new(&with_parallel(1)).await;
-    let plan = {
+    let (plan, first) = {
         let h = p.open("s1").await;
         let plan = h
             .propose_plan(
@@ -943,14 +944,253 @@ async fn c4_a_running_plan_survives_a_restart() {
             .await
             .unwrap();
         h.run_plan(&plan.id, None).await.unwrap();
-        plan_until(&h, &plan.id, "a runs", |plan| {
-            plan.steps[0].worker_id.is_some()
+        let running = plan_until(&h, &plan.id, "a runs", |plan| {
+            plan.steps[0].state == StepState::Running
         })
         .await;
+        let first = running.steps[0].worker_id.clone().unwrap();
+        eventually("a's worker is running", || async {
+            status_of(&h, &first).await == Some(WorkerStatus::Running)
+        })
+        .await;
+        h.close();
+        (plan, first)
+    };
+
+    let h = p.open("s2").await;
+    let plans = h.plans().await;
+    let back = plans
+        .iter()
+        .find(|p| p.id == plan.id)
+        .expect("the running plan is lost");
+    assert_eq!(back.status, PlanStatus::Paused);
+    assert_eq!(back.steps[0].state, StepState::Failed);
+    assert_eq!(back.steps[0].worker_id.as_deref(), Some(first.as_str()));
+    assert!(
+        back.steps[0]
+            .note
+            .as_deref()
+            .unwrap_or_default()
+            .contains("closed"),
+        "{:?}",
+        back.steps[0].note
+    );
+    assert_eq!(back.steps[1].state, StepState::Planned);
+    assert_eq!(back.steps[1].worker_id, None);
+    assert!(
+        !h.plans_running().await,
+        "a paused plan runs nothing by itself"
+    );
+    assert!(h.workers().await.is_empty(), "{:?}", h.workers().await);
+
+    // Retrying the failed step while paused puts it back in line, and still runs nothing.
+    h.retry_step(&plan.id, "a").await.unwrap();
+    let retried = h
+        .plans()
+        .await
+        .into_iter()
+        .find(|p| p.id == plan.id)
+        .unwrap();
+    assert_eq!(retried.status, PlanStatus::Paused);
+    assert_eq!(retried.steps[0].state, StepState::Planned);
+    assert!(h.workers().await.is_empty());
+
+    // Its steps can't be changed now, but running it as it is carries on.
+    let mut edited: Vec<StepInput> = retried.steps.iter().map(|s| s.input.clone()).collect();
+    edited[1].task = "WRITE:c.txt:c".into();
+    assert!(h.run_plan(&plan.id, Some(edited)).await.is_err());
+    h.run_plan(&plan.id, None).await.unwrap();
+    let resumed = plan_until(&h, &plan.id, "a runs again", |plan| {
+        plan.steps[0].state == StepState::Running && plan.steps[0].worker_id.is_some()
+    })
+    .await;
+    assert_eq!(resumed.status, PlanStatus::Running);
+    assert_ne!(resumed.steps[0].worker_id.as_deref(), Some(first.as_str()));
+    h.discard_plan(&plan.id).await.unwrap();
+    stop(&h, resumed.steps[0].worker_id.as_deref().unwrap()).await;
+}
+
+/// A plan whose next step was queued for a slot when the app closed comes back paused
+/// with that step still to run; running it again runs the step once — not once for the
+/// plan and again as a loose queued worker — and the plan finishes.
+#[tokio::test]
+async fn c4_a_resumed_plan_finishes_without_running_a_step_twice() {
+    let p = Project::new(&with_parallel(1)).await;
+    let (old, plan, queued) = {
+        let h = p.open("s1").await;
+        start_slow(&p, &h, "slow.txt").await;
+        let plan = h
+            .propose_plan(
+                "Two",
+                "",
+                vec![
+                    plan_step("a", "WRITE:a.txt:a", &[]),
+                    plan_step("b", "WRITE:b.txt:b", &["a"]),
+                ],
+            )
+            .await
+            .unwrap();
+        h.run_plan(&plan.id, None).await.unwrap();
+        let queued = plan_until(&h, &plan.id, "a is given a worker", |plan| {
+            plan.steps[0].worker_id.is_some()
+        })
+        .await
+        .steps[0]
+            .worker_id
+            .clone()
+            .unwrap();
+        eventually("a's worker queues for the slot", || async {
+            status_of(&h, &queued).await == Some(WorkerStatus::Queued)
+        })
+        .await;
+        h.close();
+        (h, plan, queued)
+    };
+
+    let h = p.open("s2").await;
+    let back = h
+        .plans()
+        .await
+        .into_iter()
+        .find(|p| p.id == plan.id)
+        .unwrap();
+    assert_eq!(back.status, PlanStatus::Paused);
+    assert_eq!(back.steps[0].state, StepState::Planned);
+    assert_eq!(back.steps[0].worker_id, None);
+    assert!(
+        h.worker(&queued).await.is_none(),
+        "a plan's queued step is its plan's to run, not a loose worker"
+    );
+
+    h.run_plan(&plan.id, None).await.unwrap();
+    for (index, step) in ["a", "b"].iter().enumerate() {
+        let ready = plan_until(&h, &plan.id, &format!("{step} is up for review"), |plan| {
+            plan.steps[index].state == StepState::Review
+        })
+        .await;
+        h.approve_merge(ready.steps[index].worker_id.as_deref().unwrap())
+            .await
+            .unwrap();
+    }
+    let done = plan_until(&h, &plan.id, "the plan finishes", |plan| {
+        plan.status == PlanStatus::Finished
+    })
+    .await;
+    assert!(
+        done.steps.iter().all(|s| s.state == StepState::Landed),
+        "{done:?}"
+    );
+    assert!(p.root.join("a.txt").exists() && p.root.join("b.txt").exists());
+    let runs_of_a = h
+        .workers()
+        .await
+        .into_iter()
+        .filter(|w| w.task.starts_with("WRITE:a.txt"))
+        .count();
+    assert_eq!(runs_of_a, 1, "{:?}", h.workers().await);
+    // And the first run's queued worker, left behind by the close, never started.
+    assert_eq!(status_of(&old, &queued).await, Some(WorkerStatus::Queued));
+    assert!(!p.worktree_file(&queued, "a.txt").exists());
+}
+
+/// A database written before queued work was recorded opens as it always did: held work
+/// it only knows as held stays where it was, and a running plan comes back paused.
+#[tokio::test]
+async fn c4_an_older_database_without_queued_events_still_opens() {
+    use harness_core::event::Usage;
+    let p = Project::new(ROLES).await;
+    let plan = {
+        let store = Store::open(&p.db).unwrap();
+        store
+            .create_session("old", None, &p.root.display().to_string())
+            .unwrap();
+        let events = [
+            HarnessEvent::WorkerHeld {
+                worker_id: "w-held".into(),
+                role: "builder".into(),
+                task: "later".into(),
+                reason: "window".into(),
+                until: i64::MAX / 2,
+            },
+            HarnessEvent::WorkerSpawned {
+                worker_id: "w-cut".into(),
+                role: "local_builder".into(),
+                provider: "mock".into(),
+                model: None,
+                isolation: "worktree".into(),
+                cwd: String::new(),
+                number: 1,
+                task: "SLOW:a.txt:a".into(),
+            },
+            HarnessEvent::WorkerSpawned {
+                worker_id: "w-done".into(),
+                role: "local_builder".into(),
+                provider: "mock".into(),
+                model: None,
+                isolation: "readonly".into(),
+                cwd: String::new(),
+                number: 2,
+                task: "look".into(),
+            },
+            HarnessEvent::WorkerFinished {
+                worker_id: "w-done".into(),
+                summary: "looked".into(),
+                usage: Usage::default(),
+                diff: None,
+                is_error: false,
+            },
+        ];
+        for event in &events {
+            store.append_event("old", event).unwrap();
+        }
+        let mut plan = harness_core::plan::Plan::new(
+            "p-old".into(),
+            "Old".into(),
+            String::new(),
+            vec![
+                plan_step("a", "SLOW:a.txt:a", &[]),
+                plan_step("look", "look", &[]),
+                plan_step("b", "WRITE:b.txt:b", &["a"]),
+            ],
+        );
+        plan.status = PlanStatus::Running;
+        plan.steps[0].state = StepState::Running;
+        plan.steps[0].worker_id = Some("w-cut".into());
+        plan.steps[1].state = StepState::Running;
+        plan.steps[1].worker_id = Some("w-done".into());
+        plan.steps[2].state = StepState::Waiting;
+        store
+            .append_event("old", &HarnessEvent::PlanUpdated { plan: plan.clone() })
+            .unwrap();
         plan
     };
+
     let h = p.open("s2").await;
-    assert!(h.plans().await.iter().any(|p| p.id == plan.id));
+    assert!(h.workers().await.is_empty(), "{:?}", h.workers().await);
+    let back = h
+        .plans()
+        .await
+        .into_iter()
+        .find(|p| p.id == plan.id)
+        .unwrap();
+    assert_eq!(back.status, PlanStatus::Paused);
+    let states: Vec<StepState> = back.steps.iter().map(|s| s.state).collect();
+    assert_eq!(
+        states,
+        [StepState::Failed, StepState::Landed, StepState::Planned]
+    );
+    assert_eq!(back.steps[1].note.as_deref(), Some("looked"));
+
+    // Paused once, still paused at the next open, as it was left.
+    h.close();
+    let again = p.open("s3").await;
+    let still = again
+        .plans()
+        .await
+        .into_iter()
+        .find(|p| p.id == plan.id)
+        .unwrap();
+    assert_eq!(still, back);
 }
 
 // ------------------------------------------------------ class 5: stale cards

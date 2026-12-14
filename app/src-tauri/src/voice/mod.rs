@@ -515,7 +515,9 @@ async fn snapshot(state: &AppState) -> (Snapshot, Option<PathBuf>, Vec<String>) 
         .find(|p| {
             matches!(
                 p.status,
-                harness_core::plan::PlanStatus::Draft | harness_core::plan::PlanStatus::Running
+                harness_core::plan::PlanStatus::Draft
+                    | harness_core::plan::PlanStatus::Running
+                    | harness_core::plan::PlanStatus::Paused
             )
         })
         .or_else(|| plans.last());

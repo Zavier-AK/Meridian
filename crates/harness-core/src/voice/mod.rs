@@ -537,7 +537,7 @@ pub fn finalize(action: VoiceAction, snapshot: &Snapshot) -> Outcome {
             return reply("I don't know that worker.");
         }
         RunPlan => match &snapshot.plan {
-            Some(plan) if plan.status == "draft" => {}
+            Some(plan) if plan.status == "draft" || plan.status == "paused" => {}
             Some(plan) if plan.status == "running" => return reply("The plan is already running."),
             _ => return reply("There is no plan waiting to run."),
         },
@@ -545,7 +545,7 @@ pub fn finalize(action: VoiceAction, snapshot: &Snapshot) -> Outcome {
             if !snapshot
                 .plan
                 .as_ref()
-                .is_some_and(|p| p.status == "draft" || p.status == "running")
+                .is_some_and(|p| matches!(p.status.as_str(), "draft" | "running" | "paused"))
             {
                 return reply("There is no plan to change.");
             }
@@ -904,7 +904,7 @@ pub fn spoken_status(topic: StatusTopic, snapshot: &Snapshot) -> Option<String> 
             if snapshot
                 .plan
                 .as_ref()
-                .is_some_and(|p| p.status == "draft" || p.status == "running")
+                .is_some_and(|p| matches!(p.status.as_str(), "draft" | "running" | "paused"))
             {
                 lines.push(plan_line());
             }
