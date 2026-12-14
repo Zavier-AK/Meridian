@@ -273,19 +273,25 @@ impl Voice {
     }
 
     fn touch(&self) {
-        *self.last_activity.lock().expect("not poisoned") = Instant::now();
+        *self
+            .last_activity
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
     }
 
     /// Reading a reply aloud now. A report that never ended is ignored after a while.
     fn is_speaking(&self) -> bool {
         self.speaking_since
             .lock()
-            .expect("not poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some_and(|since| since.elapsed() < MAX_SPEAKING)
     }
 
     fn spoke_until(&self) -> Option<Instant> {
-        *self.spoke_until.lock().expect("not poisoned")
+        *self
+            .spoke_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn is_handsfree(&self) -> bool {
@@ -294,7 +300,10 @@ impl Voice {
 
     /// The browser task running now, if any.
     fn browsing(&self) -> Option<String> {
-        let mut job = self.browse_job.lock().expect("not poisoned");
+        let mut job = self
+            .browse_job
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if job
             .as_ref()
             .is_some_and(|(_, handle)| handle.inner().is_finished())
@@ -307,7 +316,10 @@ impl Voice {
     /// The apps "open …" can mean, looked up again every few minutes so a new install is
     /// found without a restart.
     fn apps(&self) -> Vec<String> {
-        let mut cached = self.apps.lock().expect("not poisoned");
+        let mut cached = self
+            .apps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match cached.as_ref() {
             Some((at, apps)) if at.elapsed() < Duration::from_secs(300) => apps.clone(),
             _ => {
@@ -319,7 +331,10 @@ impl Voice {
     }
 
     fn pending(&self) -> Option<Pending> {
-        let mut pending = self.pending.lock().expect("not poisoned");
+        let mut pending = self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending
             .as_ref()
             .and_then(|p| p.since)
@@ -331,7 +346,10 @@ impl Voice {
     }
 
     fn set_pending(&self, value: Option<Pending>) {
-        *self.pending.lock().expect("not poisoned") = value;
+        *self
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = value;
     }
 }
 
@@ -656,11 +674,17 @@ pub fn voice_speech_voices() -> Vec<(String, String, String)> {
 #[tauri::command]
 pub fn voice_speaking(app: AppHandle, on: bool) {
     let voice = app.state::<Voice>();
-    let mut since = voice.speaking_since.lock().expect("not poisoned");
+    let mut since = voice
+        .speaking_since
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if on {
         *since = Some(Instant::now());
     } else if since.take().is_some() {
-        *voice.spoke_until.lock().expect("not poisoned") = Some(Instant::now());
+        *voice
+            .spoke_until
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
     }
     voice.touch();
 }
@@ -807,7 +831,10 @@ pub fn hotkey_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     }
                     voice.tap_to_stop.store(false, Ordering::Relaxed);
                     voice.held.store(true, Ordering::Relaxed);
-                    *voice.pressed_at.lock().expect("not poisoned") = Some(Instant::now());
+                    *voice
+                        .pressed_at
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Instant::now());
                     tauri::async_runtime::spawn(async move {
                         if let Err(err) = start(&app).await {
                             // Nothing is listening, so a tap made meanwhile means nothing.
@@ -827,7 +854,7 @@ pub fn hotkey_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
                     let held_for = voice
                         .pressed_at
                         .lock()
-                        .expect("not poisoned")
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
                         .map(|at| at.elapsed())
                         .unwrap_or(TAP);
                     if held_for < TAP {
@@ -882,7 +909,11 @@ fn go_handsfree(app: &AppHandle) {
                 voice.touch();
                 continue;
             }
-            let quiet = voice.last_activity.lock().expect("not poisoned").elapsed();
+            let quiet = voice
+                .last_activity
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .elapsed();
             if quiet >= idle {
                 tracing::info!(
                     "hands-free: {}s with nothing said, stopping",
@@ -977,7 +1008,10 @@ pub async fn start(app: &AppHandle) -> Result<(), String> {
     }
     let voice = app.state::<Voice>();
     {
-        let mut session = voice.session.lock().expect("not poisoned");
+        let mut session = voice
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if session.is_some() {
             return Ok(());
         }
@@ -1126,7 +1160,12 @@ pub async fn finish(app: &AppHandle) -> Result<(), String> {
     if was_handsfree {
         emit_mode(app);
     }
-    let Some(session) = voice.session.lock().expect("not poisoned").take() else {
+    let Some(session) = voice
+        .session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+    else {
         return Ok(());
     };
     phase(app, "transcribing", None);
@@ -1308,7 +1347,10 @@ fn start_browsing(app: &AppHandle, task: String) -> Result<String, String> {
         show_hud(&app);
         let _ = app.emit("voice://heard", heard);
     });
-    *voice.browse_job.lock().expect("not poisoned") = Some((task, handle));
+    *voice
+        .browse_job
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((task, handle));
     Ok("Started: the browser assistant is working on it in its own Chrome window and will report back. Say you've started on it.".into())
 }
 
@@ -1356,7 +1398,11 @@ async fn run_browse_task(
 /// the window stays open.
 async fn stop_browsing(app: &AppHandle) -> bool {
     let voice = app.state::<Voice>();
-    let job = voice.browse_job.lock().expect("not poisoned").take();
+    let job = voice
+        .browse_job
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
     let Some((_, handle)) = job else {
         return false;
     };
@@ -1414,7 +1460,11 @@ async fn ask_agent(
     let voice = app.state::<Voice>();
     // While listening goes on, the bar keeps listening and says it's working.
     #[cfg(feature = "voice")]
-    let listening = voice.session.lock().expect("not poisoned").is_some();
+    let listening = voice
+        .session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
     #[cfg(not(feature = "voice"))]
     let listening = false;
     if listening {
@@ -1677,15 +1727,27 @@ async fn in_window(app: &AppHandle, action: VoiceAction) -> Result<Option<String
         .next_run
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    voice.runs.lock().expect("not poisoned").insert(id, tx);
+    voice
+        .runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(id, tx);
     if let Err(e) = app.emit_to("main", "voice://run", Run { id, action }) {
-        voice.runs.lock().expect("not poisoned").remove(&id);
+        voice
+            .runs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&id);
         return Err(e.to_string());
     }
     match tokio::time::timeout(Duration::from_secs(60), rx).await {
         Ok(Ok(result)) => result,
         _ => {
-            voice.runs.lock().expect("not poisoned").remove(&id);
+            voice
+                .runs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&id);
             Err("the Meridian window didn't answer".into())
         }
     }
@@ -1695,7 +1757,11 @@ async fn in_window(app: &AppHandle, action: VoiceAction) -> Result<Option<String
 #[tauri::command]
 pub fn voice_ran(app: AppHandle, id: u64, message: Option<String>, error: Option<String>) {
     let voice = app.state::<Voice>();
-    let waiting = voice.runs.lock().expect("not poisoned").remove(&id);
+    let waiting = voice
+        .runs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&id);
     if let Some(tx) = waiting {
         let _ = tx.send(match error {
             Some(error) => Err(error),
@@ -1732,7 +1798,11 @@ pub async fn voice_status(app: AppHandle) -> Result<VoiceStatus, String> {
         let _ = voice.laya.probe().await;
     }
     #[cfg(feature = "voice")]
-    let listening = voice.session.lock().expect("not poisoned").is_some();
+    let listening = voice
+        .session
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .is_some();
     #[cfg(not(feature = "voice"))]
     let listening = false;
     Ok(VoiceStatus {
@@ -1864,7 +1934,11 @@ async fn cancel_all(app: &AppHandle) -> Result<(), String> {
     voice.stop_agent.notify_waiters();
     #[cfg(feature = "voice")]
     let stopped = {
-        let session = voice.session.lock().expect("not poisoned").take();
+        let session = voice
+            .session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         match session {
             Some(Session { listener, worker }) => {
                 // Not awaited: the worker may be waiting minutes on the agent.

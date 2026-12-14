@@ -185,7 +185,7 @@ pub async fn plugin_panel(
     let token = uuid::Uuid::new_v4().simple().to_string();
     PANELS
         .lock()
-        .expect("not poisoned")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .insert(token.clone(), (root, key));
     Ok(format!("{token}/{}", spec.entry))
 }
@@ -244,7 +244,12 @@ fn serve_from(library: &Plugins, request: &Request<Vec<u8>>) -> Response<Vec<u8>
     let Some((token, relative)) = path.split_once('/') else {
         return respond(404, "text/plain", b"not found".to_vec());
     };
-    let Some((root, key)) = PANELS.lock().expect("not poisoned").get(token).cloned() else {
+    let Some((root, key)) = PANELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(token)
+        .cloned()
+    else {
         return respond(404, "text/plain", b"not found".to_vec());
     };
     // The bridge sits beside every page, wherever its entry is.
