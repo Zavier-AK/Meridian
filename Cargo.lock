@@ -587,6 +587,7 @@ dependencies = [
  "futures",
  "harness-core",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
