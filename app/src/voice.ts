@@ -113,9 +113,11 @@ export function replyLine(heard: Heard): string | null {
   }
 }
 
-function hours(seconds: number): string {
+/** When a limit resets, said the way a person would: never "within the hour" for 1h 40m. */
+export function hours(seconds: number): string {
+  if (seconds <= 3600) return "within the hour";
   const h = Math.round(seconds / 3600);
-  return h <= 1 ? "within the hour" : `in ${h} hours`;
+  return h <= 1 ? "in about an hour" : `in ${h} hours`;
 }
 
 /** Limits, in a sentence — the one status question the shell leaves to the app. */
@@ -132,7 +134,9 @@ export function limitsLine(report: QuotaReport | null): string {
     });
     parts.push(`${provider.provider}: ${said.join("; ")}`);
   }
-  if (report.rate_limited.length > 0) parts.push(`${report.rate_limited.join(", ")} is at its limit`);
+  if (report.rate_limited.length > 0) {
+    parts.push(`${report.rate_limited.join(", ")} ${report.rate_limited.length === 1 ? "is" : "are"} at ${report.rate_limited.length === 1 ? "its limit" : "their limits"}`);
+  }
   return parts.length > 0 ? `${parts.join(". ")}.` : "No provider has reported its limits yet.";
 }
 
