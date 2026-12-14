@@ -74,7 +74,7 @@ fn auto() -> Mode {
 }
 
 /// The project's watchers, from `.harness/watchers.json`. Edited in Settings › Watchers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WatchConfig {
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -97,6 +97,9 @@ pub struct WatchConfig {
     /// Small-model watchers over your own tools: new business email, say.
     #[serde(default)]
     pub agents: Vec<AgentWatch>,
+    /// Numbers about the project, read on a schedule. See [`crate::metric_watch`].
+    #[serde(default)]
+    pub metrics: Vec<crate::metric_watch::MetricWatch>,
 }
 
 /// A watcher that asks a small model to look through your tools and report what matters.
@@ -182,6 +185,7 @@ impl Default for WatchConfig {
             reviews: Mode::Ask,
             schedules: Vec::new(),
             agents: Vec::new(),
+            metrics: Vec::new(),
         }
     }
 }
@@ -233,6 +237,13 @@ impl WatchConfig {
                 anyhow::bail!("`{}` has no task", schedule.name);
             }
         }
+        let mut metric_names = std::collections::HashSet::new();
+        for metric in &self.metrics {
+            metric.validate()?;
+            if !metric_names.insert(metric.name.trim()) {
+                anyhow::bail!("two metrics are called `{}`", metric.name.trim());
+            }
+        }
         let mut agent_names = std::collections::HashSet::new();
         for agent in &self.agents {
             let name = agent.name.trim();
@@ -279,6 +290,8 @@ pub enum Source {
     Schedule,
     /// An agent watcher's finding: General work, such as an email that needs you.
     Agent,
+    /// A metric watcher's number went the wrong way.
+    Metric,
 }
 
 /// What starting a finding does.
@@ -319,7 +332,7 @@ pub struct Finding {
 }
 
 /// What the watchers remember between passes and restarts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct WatchState {
     #[serde(default)]
     pub findings: Vec<Finding>,
@@ -337,6 +350,9 @@ pub struct WatchState {
     /// How each agent watcher's last look went, when it didn't, by name.
     #[serde(default)]
     pub agent_notes: std::collections::BTreeMap<String, String>,
+    /// Each metric watcher's readings, by name.
+    #[serde(default)]
+    pub metrics: std::collections::BTreeMap<String, crate::metric_watch::MetricState>,
 }
 
 impl WatchState {

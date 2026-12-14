@@ -905,6 +905,28 @@ export type AgentWatch = {
   model: string;
 };
 
+/** Mirrors `harness_core::metric_watch::MetricWatch`. */
+export type MetricWatch = {
+  name: string;
+  command: string;
+  every_mins: number;
+  above: number | null;
+  below: number | null;
+  regress_pct: number | null;
+  better: "higher" | "lower";
+  task: string;
+  to: "head" | "build";
+  mode: WatchMode;
+  timeout_secs: number;
+};
+
+export type MetricState = {
+  last_run: number;
+  readings: { at: number; value: number; wrong: boolean }[];
+  breached_at: number | null;
+  note: string | null;
+};
+
 export type WatchConfig = {
   enabled: boolean;
   interval_mins: number;
@@ -914,11 +936,12 @@ export type WatchConfig = {
   reviews: WatchMode;
   schedules: WatchSchedule[];
   agents: AgentWatch[];
+  metrics?: MetricWatch[];
 };
 
 export type WatchFinding = {
   id: string;
-  source: "ci" | "issue" | "review" | "schedule" | "agent";
+  source: "ci" | "issue" | "review" | "schedule" | "agent" | "metric";
   title: string;
   summary: string;
   detail: string;
@@ -936,4 +959,5 @@ export type WatchStatus = {
   note: string | null;
   agent_runs: Record<string, number>;
   agent_notes: Record<string, string>;
+  metrics?: Record<string, MetricState>;
 };
