@@ -21,28 +21,29 @@ impl Harness {
     /// Land a proposed merge and say so. It stays proposed if the merge fails — a
     /// conflict must leave it reviewable, not silently drop it.
     pub(super) async fn land(&self, worker_id: &str, automatic: bool) -> Result<String> {
-        // Taken off the list before merging, not after: a click and an automatic landing
-        // racing each other must not both merge. Put back if the merge fails.
-        let branch = self
-            .pending_merges
-            .write()
-            .await
-            .remove(worker_id)
-            .with_context(|| format!("no merge pending for `{worker_id}`"))?;
-
-        let commit = match self.workspaces.merge(&branch).await {
-            Ok(commit) => commit,
-            Err(err) => {
-                if !self.discarded.read().await.contains(worker_id) {
-                    self.pending_merges
-                        .write()
-                        .await
-                        .entry(worker_id.to_string())
-                        .or_insert(branch);
-                }
-                return Err(err);
+        // Claimed before merging, under the same lock a rejection takes: a click and an
+        // automatic landing racing each other must not both merge, nor a discard pull the
+        // branch out from under a merge. It stays proposed meanwhile, and if the merge fails.
+        let branch = {
+            let mut landing = self.landing.lock().await;
+            let branch = self
+                .pending_merges
+                .read()
+                .await
+                .get(worker_id)
+                .cloned()
+                .with_context(|| format!("no merge pending for `{worker_id}`"))?;
+            if !landing.insert(worker_id.to_string()) {
+                bail!("`{worker_id}` is already being landed");
             }
+            branch
         };
+        let merged = self.workspaces.merge(&branch).await;
+        if merged.is_ok() {
+            self.pending_merges.write().await.remove(worker_id);
+        }
+        self.landing.lock().await.remove(worker_id);
+        let commit = merged?;
         let risk = match self.verification(worker_id).await {
             Some(VerificationState::Done { report }) => Some(report.risk),
             _ => None,
@@ -88,12 +89,17 @@ impl Harness {
 
     /// Reject a proposed merge and drop its branch.
     pub async fn reject_merge(&self, worker_id: &str) -> Result<()> {
-        let branch = self
-            .pending_merges
-            .write()
-            .await
-            .remove(worker_id)
-            .with_context(|| format!("no merge pending for `{worker_id}`"))?;
+        let branch = {
+            let landing = self.landing.lock().await;
+            if landing.contains(worker_id) {
+                bail!("it is being landed right now");
+            }
+            self.pending_merges
+                .write()
+                .await
+                .remove(worker_id)
+                .with_context(|| format!("no merge pending for `{worker_id}`"))?
+        };
 
         self.discarded.write().await.insert(worker_id.to_string());
         self.workspaces.discard(&branch).await

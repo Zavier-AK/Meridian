@@ -101,6 +101,8 @@ pub struct Harness {
     /// isn't waiting for them: ones the person approved, and ones started in the
     /// background with `delegate_async`.
     approved: RwLock<std::collections::HashSet<String>>,
+    /// Proposed merges being landed right now, so two landings of one can't both merge.
+    landing: Mutex<std::collections::HashSet<String>>,
     /// Merges that landed, with their merge commit, so a landing can be undone.
     landed: RwLock<HashMap<String, Landed>>,
     /// Each worker's spoken number, in the order they started. See `WorkerSpawned`.
@@ -199,6 +201,7 @@ impl Harness {
             autonomy: RwLock::new(Default::default()),
             approvals: RwLock::new(HashMap::new()),
             approved: RwLock::new(Default::default()),
+            landing: Mutex::new(Default::default()),
             landed: RwLock::new(HashMap::new()),
             worker_numbers: RwLock::new(HashMap::new()),
             discarded: RwLock::new(Default::default()),
