@@ -174,6 +174,8 @@ your OpenRouter key and nothing else.
   [plugins](docs/GUIDE.md#plugins),
   [sign-in problems](docs/GUIDE.md#when-claudes-sign-in-fails).
 - **[Project status](docs/STATUS.md)** — what's verified, what isn't, and what's next.
+- **[Behaviour evals](evals/README.md)** — a frozen task set and `harness-cli eval`, to
+  measure what a change to prompts, routing or the fleet does to pass rate and cost.
 
 Formerly *local-harness*: the crates and on-disk names (`.harness/`, `harness/…` branches)
 keep the old name so existing projects carry on working.
