@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { isComposing } from "./keys";
 
 /**
  * The head agent, floating over the inbox and Flow (a project page has its own, aimed at that project): one pill to ask
@@ -50,6 +51,13 @@ export default function FloatComposer({
           id="float-ask"
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter sends, here rather than by the form's own submit, so the Enter that
+            // confirms an input method's word (Japanese, Chinese, Korean) can be told apart.
+            if (event.key !== "Enter") return;
+            event.preventDefault();
+            if (!isComposing(event.nativeEvent)) submit();
+          }}
           placeholder="Ask the head agent anything…"
           autoComplete="off"
         />
