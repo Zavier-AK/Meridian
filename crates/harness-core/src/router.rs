@@ -68,9 +68,12 @@ pub struct RoleBrief {
 
 // ---------------------------------------------------------------- rules
 
+/// Matched by `has_term`: whole words, or the word with a common ending ("fixes",
+/// "deployed", "migrations"), never inside another word ("prefix", "author", "preflight").
 const BUILD_WORDS: &[&str] = &[
     "fix",
     "bug",
+    "debug",
     "refactor",
     "implement",
     "add a test",
@@ -109,7 +112,7 @@ const GENERAL_WORDS: &[&str] = &[
     "summarise",
     "research",
     "plan my",
-    "book ",
+    "book",
     "flight",
     "write a message",
     "announcement",
@@ -134,6 +137,13 @@ const QUESTION_STARTS: &[&str] = &[
 const HIGH_RISK_WORDS: &[&str] = &[
     "migration",
     "auth",
+    "oauth",
+    "authentication",
+    "authenticate",
+    "authorization",
+    "authorisation",
+    "authorize",
+    "authorise",
     "payment",
     "billing",
     "stripe",
@@ -269,6 +279,39 @@ fn contains_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
 }
 
+/// Endings a listed word may take and still be that word: "fixes", "deployed",
+/// "migrations", "compiler", "deployment". Anything else after it makes it a different
+/// word ("author" is not "auth", "fixture" is not "fix").
+const ENDINGS: &[&str] = &[
+    "s", "es", "d", "ed", "ing", "r", "er", "ers", "ment", "ments",
+];
+
+/// Any of `terms` in `text`, each starting at a word boundary and ending at one, or
+/// with one of the `ENDINGS`.
+fn has_term(text: &str, terms: &[&str]) -> bool {
+    terms.iter().any(|term| {
+        text.match_indices(term).any(|(at, _)| {
+            let starts_word = !term.starts_with(char::is_alphanumeric)
+                || !text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
+            if !starts_word {
+                return false;
+            }
+            if !term.ends_with(char::is_alphanumeric) {
+                return true;
+            }
+            let rest = &text[at + term.len()..];
+            let tail_len = rest
+                .find(|c: char| !c.is_alphanumeric())
+                .unwrap_or(rest.len());
+            let tail = &rest[..tail_len];
+            tail.is_empty() || ENDINGS.contains(&tail)
+        })
+    })
+}
+
 /// `phrase` in `text` as whole words: "add" is in "please add a test", not in "address".
 fn contains_phrase(text: &str, phrase: &str) -> bool {
     text.match_indices(phrase).any(|(at, _)| {
@@ -336,7 +379,7 @@ fn file_like(text: &str) -> bool {
 }
 
 fn risk_of(text: &str) -> Risk {
-    if contains_any(text, HIGH_RISK_WORDS) {
+    if has_term(text, HIGH_RISK_WORDS) {
         Risk::High
     } else if text.len() > 400 {
         Risk::Medium
@@ -353,12 +396,12 @@ fn role_for(text: &str, roles: &[RoleBrief]) -> Option<String> {
             .find(|r| r.name == name)
             .map(|r| r.name.clone())
     };
-    if contains_any(text, &["review", "look over", "check this pr"]) {
+    if has_term(text, &["review", "look over", "check this pr"]) {
         if let Some(r) = has("reviewer") {
             return Some(r);
         }
     }
-    if contains_any(text, &["test", "e2e", "end to end", "reproduce"]) {
+    if has_term(text, &["test", "e2e", "end to end", "reproduce"]) {
         if let Some(r) = has("tester") {
             return Some(r);
         }
@@ -391,8 +434,8 @@ pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
         millis: 0,
     };
 
-    let build = contains_any(&text, BUILD_WORDS) || file_like(&text) || text.contains("```");
-    let general = contains_any(&text, GENERAL_WORDS);
+    let build = has_term(&text, BUILD_WORDS) || file_like(&text) || text.contains("```");
+    let general = has_term(&text, GENERAL_WORDS);
 
     // A look-up the side chat can't make (GitHub, CI, another project, how work is
     // going) is the head agent's, unless it plainly asks for code to change.
@@ -470,15 +513,28 @@ fn prompt(message: &str, roles: &[RoleBrief]) -> String {
     )
 }
 
-/// The first `{...}` in the model's reply, parsed.
+/// The first complete answer object in the model's reply, parsed. Prose around it, or a
+/// second object after it, doesn't matter.
 fn parse_answer(text: &str, roles: &[RoleBrief]) -> anyhow::Result<Route> {
-    let start = text
-        .find('{')
-        .ok_or_else(|| anyhow::anyhow!("no JSON in the router's answer"))?;
-    let end = text
-        .rfind('}')
-        .ok_or_else(|| anyhow::anyhow!("no JSON in the router's answer"))?;
-    let answer: ModelAnswer = serde_json::from_str(&text[start..=end])?;
+    let mut first_error = None;
+    let answer = text
+        .match_indices('{')
+        .find_map(|(at, _)| {
+            match serde_json::Deserializer::from_str(&text[at..])
+                .into_iter::<ModelAnswer>()
+                .next()?
+            {
+                Ok(answer) => Some(answer),
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    None
+                }
+            }
+        })
+        .ok_or_else(|| match first_error {
+            Some(error) => anyhow::anyhow!("the router's answer isn't valid: {error}"),
+            None => anyhow::anyhow!("no JSON in the router's answer"),
+        })?;
     // Only a role that exists, and only for Build.
     let role = answer
         .role
@@ -693,6 +749,59 @@ mod tests {
         assert_eq!(r.role, None);
         assert_eq!(r.source, Source::Model);
         assert!(parse_answer("no idea", &roles()).is_err());
+        assert!(parse_answer("{not json}", &roles()).is_err());
+    }
+
+    #[test]
+    fn the_first_complete_answer_is_taken_when_the_model_says_more() {
+        let two = "{\"lane\":\"question\",\"role\":null,\"risk\":\"low\",\"reason\":\"a\"}\n\
+                   {\"lane\":\"build\",\"role\":\"builder\",\"risk\":\"high\",\"reason\":\"b\"}";
+        let r = parse_answer(two, &roles()).unwrap();
+        assert_eq!((r.lane, r.risk), (Lane::Question, Risk::Low));
+        // Braces in the prose before it are passed over.
+        let r = parse_answer(
+            "Using {lane} format: {\"lane\":\"general\",\"risk\":\"medium\"} done }",
+            &roles(),
+        )
+        .unwrap();
+        assert_eq!((r.lane, r.risk), (Lane::General, Risk::Medium));
+    }
+
+    #[test]
+    fn listed_words_match_whole_words_and_their_endings_only() {
+        // Inside another word: not the word.
+        assert!(!has_term(
+            "who is the author of this module",
+            HIGH_RISK_WORDS
+        ));
+        assert!(!has_term("add a prefix to the log lines", BUILD_WORDS));
+        assert!(!has_term("the preflight request", GENERAL_WORDS));
+        assert!(!has_term("what is the latest version", &["test"]));
+        assert!(!has_term("open the preview", &["review"]));
+        assert!(!has_term("new species emerge", BUILD_WORDS));
+        // The word, or the word with a common ending: still the word.
+        assert!(has_term("fixes the parser", BUILD_WORDS));
+        assert!(has_term("it crashed again", BUILD_WORDS));
+        assert!(has_term("two migrations", HIGH_RISK_WORDS));
+        assert!(has_term("the deployment script", HIGH_RISK_WORDS));
+        assert!(has_term("oauth callback", HIGH_RISK_WORDS));
+        assert!(has_term("the authentication flow", HIGH_RISK_WORDS));
+        assert!(has_term("update the .env file", HIGH_RISK_WORDS));
+        assert!(has_term("book flights to Lisbon", GENERAL_WORDS));
+        assert!(has_term("debug the parser", BUILD_WORDS));
+    }
+
+    #[test]
+    fn a_word_inside_another_word_does_not_change_the_route() {
+        // "author" is not "auth": an ordinary change, not high risk.
+        let r = by_rules("refactor the author list component", &roles()).unwrap();
+        assert_eq!((r.lane, r.risk), (Lane::Build, Risk::Low));
+        // "preflight" is not "flight": code work, not travel.
+        let r = by_rules("refactor the preflight check", &roles()).unwrap();
+        assert_eq!(r.lane, Lane::Build);
+        // "latest" is not a test: the builder, not the tester.
+        let r = by_rules("refactor the latest parser", &roles()).unwrap();
+        assert_eq!(r.role.as_deref(), Some("builder"));
     }
 
     struct Slow;
@@ -795,6 +904,9 @@ mod tests {
             ("can you fix the login bug?", Some(Build)),
             ("please add a test for the parser?", Some(Build)),
             ("Fix the flaky test in src/a.rs", Some(Build)),
+            ("rename the prefix helper in the author module", None),
+            ("debug the crashes in the uploader", Some(Build)),
+            ("book flights for the offsite", Some(General)),
             // Nothing to go on: no route, and nothing panics.
             ("", None),
             ("   ", None),
