@@ -3043,3 +3043,95 @@ async fn a_head_conversation_too_large_to_carry_starts_fresh_with_a_recap() {
     assert_eq!(harness.resumable_backend_session().await.unwrap(), None);
     assert!(!harness.head_needs_fresh_start().await);
 }
+
+/// A metric watcher reads its number each pass, fires once when it crosses its line, and
+/// starts the work by itself when set to.
+#[tokio::test]
+async fn a_metric_that_crosses_its_line_starts_work_once() {
+    use harness_core::metric_watch::MetricWatch;
+    use harness_core::watch::{FindingState, Mode, Source, Target, WatchConfig};
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    let config = WatchConfig {
+        ci: Mode::Off,
+        reviews: Mode::Off,
+        metrics: vec![MetricWatch {
+            name: "Bundle".into(),
+            command: "echo size: $(cat score.txt)kb".into(),
+            every_mins: 60,
+            above: Some(150.0),
+            below: None,
+            regress_pct: None,
+            better: harness_core::night::Direction::Lower,
+            task: "WRITE:fixed.txt:smaller".into(),
+            to: Target::Build,
+            mode: Mode::Auto,
+            timeout_secs: 30,
+        }],
+        ..WatchConfig::default()
+    };
+    f.harness.save_watch_config(&config).await.unwrap();
+
+    std::fs::write(f.root.join("score.txt"), "100").unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert!(status.findings.is_empty());
+    assert_eq!(status.metrics["Bundle"].readings.len(), 1);
+
+    // Not due again for an hour unless forced.
+    std::fs::write(f.root.join("score.txt"), "200").unwrap();
+    f.harness.watch_tick(0, false).await.unwrap();
+    assert_eq!(
+        f.harness.watch_status().await.unwrap().metrics["Bundle"]
+            .readings
+            .len(),
+        1
+    );
+
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1);
+    let finding = &status.findings[0];
+    assert_eq!(finding.source, Source::Metric);
+    assert!(
+        finding.title.contains("200 is above the line of 150"),
+        "{}",
+        finding.title
+    );
+    let FindingState::Started {
+        worker_id: Some(worker),
+    } = &finding.state
+    else {
+        panic!("an auto metric starts by itself: {:?}", finding.state);
+    };
+    let done = finished(&f, worker).await;
+    assert_eq!(done.status, WorkerStatus::Done);
+    assert!(done.task.contains("100 → 200"), "{}", done.task);
+
+    // Still over the line: the same breach, not a new finding.
+    std::fs::write(f.root.join("score.txt"), "210").unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    assert_eq!(f.harness.watch_status().await.unwrap().findings.len(), 1);
+
+    // A command that fails leaves a note, not a finding.
+    std::fs::remove_file(f.root.join("score.txt")).unwrap();
+    let broken = WatchConfig {
+        metrics: vec![MetricWatch {
+            command: "cat score.txt".into(),
+            ..config.metrics[0].clone()
+        }],
+        ..config
+    };
+    f.harness.save_watch_config(&broken).await.unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1);
+    assert!(status.metrics["Bundle"]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("failed"));
+}

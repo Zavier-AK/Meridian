@@ -1239,14 +1239,14 @@ export default function App() {
       .filter(({ finding }) => finding.state.state === "waiting")
       .map(({ root, finding }): InboxItem => {
         const toHead = finding.action.type === "head";
-        const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule", agent: "Watcher" }[finding.source];
+        const source = { ci: "CI", issue: "Issue", review: "Review", schedule: "Schedule", agent: "Watcher", metric: "Metric" }[finding.source];
         return {
           key: `watch-${finding.id}`,
           ...placeOf(root),
           kind: "watch",
           category: toHead && (finding.source === "schedule" || finding.source === "agent") ? "general" : "build",
           // Red CI, then what a watcher read (an email waiting on you), issues, reviews, schedules.
-          rank: { ci: 0, agent: 1, issue: 2, review: 3, schedule: 4 }[finding.source],
+          rank: { ci: 0, agent: 1, metric: 2, issue: 3, review: 4, schedule: 5 }[finding.source],
           title: finding.title,
           sub: `${source} · ${finding.summary}`,
           meta: finding.url ?? undefined,
