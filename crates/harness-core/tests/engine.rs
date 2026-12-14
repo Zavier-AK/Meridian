@@ -3423,3 +3423,30 @@ async fn a_thorough_change_gets_more_fix_rounds_and_a_quick_one_fewer() {
         );
     }
 }
+
+#[tokio::test]
+async fn fix_rounds_stop_when_the_fixes_balloon_the_change() {
+    let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]\nfix_rounds = 3")).await;
+    // The first pass writes 100 lines; the fix adds 2000.
+    let record = f
+        .harness
+        .delegate(
+            "local_builder",
+            "MOCK-SH:if [ -f big.txt ]; then seq 2000 >> big.txt; else seq 100 > big.txt; fi",
+            vec![],
+        )
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = nth_verification(&mut f, &record.id, 2).await;
+    assert!(
+        report.reasons[0].contains("grew the change from 100 to 2100 lines"),
+        "{:?}",
+        report.reasons
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!drain(&mut f.events)
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::WorkerRevising { .. })));
+    assert_eq!(f.harness.auto_fix_rounds(&record.id).await, 1);
+}

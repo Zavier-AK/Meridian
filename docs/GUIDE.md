@@ -345,7 +345,9 @@ commands it must pass. It's checked again from scratch when it's done. That happ
 `[verify] fix_rounds` times (2 unless you set it, at most 5; also in Settings › Checks),
 and only then does the change reach you, with "sent back 2 times automatically and still
 failing" at the top of its reasons if it never got there. A reviewer's medium worries and
-the free signals are left to you, since chasing taste never ends. Under **Ask**, nothing
+the free signals are left to you, since chasing taste never ends. If the fixes balloon the
+change (three times its first size and 400 lines more), the rounds stop there and say so:
+fixes that pile on code usually mean the approach needs your eye. Under **Ask**, nothing
 goes back on its own.
 
 **How hard a change is checked depends on the change.** Each one gets a level:
