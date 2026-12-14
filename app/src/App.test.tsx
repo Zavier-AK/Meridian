@@ -3,6 +3,9 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import App from "./App";
 import { emit, invokeMock, listenMock, listenerCount, onInvoke } from "./test/tauri";
 import type { ProjectView, SessionInfo } from "./types";
+import { notifyIfAway } from "./notify";
+
+vi.mock("./notify", () => ({ notifyIfAway: vi.fn(async () => {}), setNotificationsEnabled: vi.fn() }));
 
 const HOME = "/Users/me/Meridian Home";
 const ALPHA = "/Users/me/code/alpha";
@@ -87,6 +90,36 @@ describe("App", () => {
       }),
     );
     expect(await screen.findByText("Add a dark mode toggle")).toBeInTheDocument();
+  });
+
+  it("decides whether a checked change lands by itself by its own project's autonomy", async () => {
+    launch();
+    // Home, in view, is on review; alpha lands most things by itself.
+    onInvoke("get_autonomy", (args: Record<string, unknown> | undefined) =>
+      args?.project === ALPHA ? "land_most" : "review",
+    );
+    await allWork();
+    await waitFor(() => expect(listenerCount("harness://event")).toBe(1));
+    const notify = vi.mocked(notifyIfAway);
+    notify.mockClear();
+    const checked = (project: string, worker_id: string) =>
+      emit("harness://event", {
+        type: "verification_finished",
+        project,
+        worker_id,
+        report: { risk: "low", verified: true, reasons: [], checks: [] },
+      });
+
+    act(() => checked(ALPHA, "w-alpha"));
+    await waitFor(() => expect(invokeMock).toHaveBeenCalledWith("get_autonomy", { project: ALPHA }));
+    act(() => checked(HOME, "w-home"));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+    // Only home's change waits for review; alpha's lands by itself, so nothing to say.
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.calls[0][0]).toMatch(/ready to review/);
   });
 
   it("removes a closed project from the sidebar and goes back to everything", async () => {

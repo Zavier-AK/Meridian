@@ -746,14 +746,23 @@ export default function App() {
     }
     // Ready to review once it has been checked, not merely proposed — so the
     // notification can say how worried to be.
-    if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
-      const { report } = payload;
-      void notifyIfAway(
-        report.verified
-          ? `A change is ready to review — ${report.risk} risk`
-          : "A change is ready to review — unverified",
-        report.reasons[0] ?? "Checks passed.",
-      );
+    // Whether it lands by itself is the level of the project it belongs to, which need
+    // not be the one in view: that one's is at hand, any other's is asked for.
+    if (payload.type === "verification_finished") {
+      const { report, project } = payload;
+      const level: Promise<Autonomy> =
+        project === session.project_root
+          ? Promise.resolve(autonomy)
+          : invoke<Autonomy>("get_autonomy", { project }).catch(() => "review" as const);
+      void level.then((level) => {
+        if (landsByItself(level, report)) return;
+        void notifyIfAway(
+          report.verified
+            ? `A change is ready to review — ${report.risk} risk`
+            : "A change is ready to review — unverified",
+          report.reasons[0] ?? "Checks passed.",
+        );
+      });
     }
     if (payload.type === "merge_landed" && payload.automatic) {
       void notifyIfAway(
