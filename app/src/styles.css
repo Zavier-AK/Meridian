@@ -2258,3 +2258,12 @@ button.float-send:disabled { opacity: 0.45; }
 .project-history li { font-size: 13px; }
 .project-history li p { margin: 2px 0 0; white-space: pre-wrap; }
 .project-history li.you p { color: var(--muted); }
+
+/* What shows instead of a blank window after a rendering error. */
+.crash {
+  max-width: 560px; margin: 12vh auto; padding: 28px; border-radius: 16px;
+  background: var(--panel-strong, rgba(0, 0, 0, 0.4)); color: var(--text);
+}
+.crash h1 { font-family: var(--font-display); font-size: 20px; margin: 0 0 8px; }
+.crash-detail { white-space: pre-wrap; max-height: 30vh; overflow: auto; font-size: 12px; opacity: 0.8; }
+.crash-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 16px; }
