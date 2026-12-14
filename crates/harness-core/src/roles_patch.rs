@@ -139,6 +139,8 @@ pub struct ChecksPatch {
     pub reviewer: Option<String>,
     pub escalate_to: Option<String>,
     pub timeout_secs: u64,
+    #[serde(default = "crate::roles::default_fix_rounds")]
+    pub fix_rounds: u32,
     pub max_parallel_workers: usize,
     pub worker_timeout_mins: u64,
     #[serde(default)]
@@ -155,6 +157,7 @@ impl ChecksPatch {
             reviewer: registry.verify.reviewer.clone(),
             escalate_to: registry.verify.escalate_to.clone(),
             timeout_secs: registry.verify.timeout_secs,
+            fix_rounds: registry.verify.fix_rounds,
             max_parallel_workers: registry.limits.max_parallel_workers,
             worker_timeout_mins: registry.limits.worker_timeout_mins,
             budget_tokens_5h: registry.limits.budget_tokens_5h,
@@ -203,6 +206,24 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
         "timeout_secs",
         &patch.timeout_secs.to_string(),
     )?;
+    if patch.fix_rounds > crate::roles::MAX_FIX_ROUNDS {
+        bail!(
+            "automatic fix rounds are at most {}",
+            crate::roles::MAX_FIX_ROUNDS
+        );
+    }
+    let end = table_end(&lines, start);
+    if patch.fix_rounds == crate::roles::default_fix_rounds() {
+        remove_field(&mut lines, start, end, "fix_rounds");
+    } else {
+        set_raw_field(
+            &mut lines,
+            start,
+            end,
+            "fix_rounds",
+            &patch.fix_rounds.to_string(),
+        )?;
+    }
 
     let start = section(&mut lines, "limits");
     let end = table_end(&lines, start);
@@ -606,6 +627,7 @@ provider_opts = { model_provider = "lmstudio" }
             reviewer: Some("tester".into()),
             escalate_to: None,
             timeout_secs: 600,
+            fix_rounds: 0,
             max_parallel_workers: 2,
             worker_timeout_mins: 45,
             budget_tokens_5h: Some(2_000_000),
@@ -617,6 +639,7 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.verify.commands, ["cargo test"]);
         assert_eq!(registry.verify.reviewer.as_deref(), Some("tester"));
         assert_eq!(registry.verify.timeout_secs, 600);
+        assert_eq!(registry.verify.fix_rounds, 0);
         assert_eq!(registry.limits.max_parallel_workers, 2);
         assert_eq!(registry.limits.worker_timeout_mins, 45);
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));
@@ -632,6 +655,24 @@ provider_opts = { model_provider = "lmstudio" }
         )
         .unwrap();
         assert!(!reset.contains("hold_at_window_percent"), "{reset}");
+        assert!(reset.contains("fix_rounds = 0"), "{reset}");
+        let default_rounds = apply_checks_patch(
+            &reset,
+            &ChecksPatch {
+                fix_rounds: 2,
+                ..ChecksPatch::from_registry(&RoleRegistry::from_toml(&reset).unwrap())
+            },
+        )
+        .unwrap();
+        assert!(!default_rounds.contains("fix_rounds"), "{default_rounds}");
+        assert!(apply_checks_patch(
+            source,
+            &ChecksPatch {
+                fix_rounds: 9,
+                ..patch.clone()
+            }
+        )
+        .is_err());
         assert_eq!(
             ChecksPatch::from_registry(&registry).commands,
             ["cargo test"]

@@ -199,6 +199,7 @@ impl Harness {
                     out.push(HarnessEvent::VerificationFinished {
                         worker_id: worker.id.clone(),
                         report,
+                        fixing: false,
                     });
                 }
             }

@@ -101,7 +101,15 @@ impl Harness {
                 None => how.to_string(),
             });
         }
-        Some(match self.verification(worker_id).await? {
+        let state = self.verification(worker_id).await;
+        if state.is_none() && self.auto_fixing(worker_id).await {
+            return Some(format!(
+                "its checks failed, so Meridian sent it back to fix them (automatic round {}); \
+                 it is proposed and checked again when done",
+                self.auto_fix_rounds(worker_id).await
+            ));
+        }
+        Some(match state? {
             VerificationState::Running { checks } => {
                 format!("verifying ({} check(s) done so far)", checks.len())
             }
@@ -352,19 +360,26 @@ impl Harness {
             Some(VerificationState::Running { checks }) => checks.clone(),
             _ => Vec::new(),
         };
-        let report = v::assess(checks);
+        let mut report = v::assess(checks);
+        // Failed in a way the worker can fix: it goes back before anyone has to look.
+        let fix = self.plan_auto_fix(&worker_id, &mut report).await;
         self.verifications.write().await.insert(
             worker_id.clone(),
             VerificationState::Done {
                 report: report.clone(),
             },
         );
-        let lands = self.autonomy().await.lands(&report);
+        let lands = fix.is_none() && self.autonomy().await.lands(&report);
         self.record(HarnessEvent::VerificationFinished {
             worker_id: worker_id.clone(),
             report,
+            fixing: fix.is_some(),
         })
         .await;
+        if let Some(brief) = fix {
+            Arc::clone(&self).start_auto_fix(worker_id, brief).await;
+            return;
+        }
 
         // The person chose a level that lets verified, safe-enough changes land on their
         // own. Still only a proposal that is pending — one they already merged or

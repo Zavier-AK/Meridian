@@ -743,7 +743,7 @@ export default function App() {
       }
       // Ready to review once it has been checked, not merely proposed — so the
       // notification can say how worried to be.
-      if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
+      if (payload.type === "verification_finished" && !payload.fixing && !landsByItself(autonomy, payload.report)) {
         const { report } = payload;
         void notifyIfAway(
           report.verified
@@ -2145,7 +2145,10 @@ function reduceChat(
         {
           kind: "notice",
           tone: "info",
-          text: `Sent ${event.worker_id} back for another pass (revision ${event.revision}). Its merge will be proposed again when it's done.`,
+          text:
+            event.by === "checks"
+              ? `${event.worker_id}'s checks failed, so it went back to fix them before you look (revision ${event.revision}).`
+              : `Sent ${event.worker_id} back for another pass (revision ${event.revision}). Its merge will be proposed again when it's done.`,
         },
       ];
 
@@ -2533,7 +2536,11 @@ function toFlow(
     case "merge_reverted":
       return flow("branch", "Your branch", event.worker_id, name(event.worker_id), "undone", "the merge was undone", event.worker_id);
     case "worker_revising":
-      return flow("you", "You", event.worker_id, name(event.worker_id), "revision", `revision ${event.revision}`, event.worker_id);
+      return event.by === "checks"
+        ? flow("checks", "Checks", event.worker_id, name(event.worker_id), "revision", `fixing failed checks · revision ${event.revision}`, event.worker_id)
+        : event.by === "head"
+          ? flow("head", "Head agent", event.worker_id, name(event.worker_id), "revision", `revision ${event.revision}`, event.worker_id)
+          : flow("you", "You", event.worker_id, name(event.worker_id), "revision", `revision ${event.revision}`, event.worker_id);
     case "pull_request_opened":
       return flow(event.worker_id, name(event.worker_id), "github", "GitHub", "pr", event.number ? `#${event.number} · ${event.remote_branch}` : event.remote_branch, event.worker_id);
     default:

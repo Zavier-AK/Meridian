@@ -38,7 +38,7 @@ export type HarnessEvent =
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
-  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string }
+  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string; by?: "person" | "head" | "checks" }
   | { type: "pull_request_opened"; worker_id: string; url: string; number: number | null; remote_branch: string }
   | { type: "delegation_requested"; worker_id: string; role: string; task: string }
   | { type: "delegation_approved"; worker_id: string }
@@ -51,7 +51,7 @@ export type HarnessEvent =
   | { type: "night_updated"; report: NightReport }
   | { type: "verification_started"; worker_id: string }
   | { type: "verification_check"; worker_id: string; check: VerifyCheck }
-  | { type: "verification_finished"; worker_id: string; report: VerificationReport }
+  | { type: "verification_finished"; worker_id: string; report: VerificationReport; fixing?: boolean }
   | { type: "api_retry"; run_id: string; attempt: number; max_retries: number; retry_delay_ms: number; error: string }
   | { type: "run_finished"; run_id: string; text: string; usage: Usage; cost_usd: number | null; is_error: boolean }
   | { type: "error"; run_id: string; message: string }

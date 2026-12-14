@@ -29,7 +29,11 @@ pub(crate) fn forward_events(
             harness.note_event(&event).await;
             plugins::fire_hooks(harness.workspaces().project_root(), &event);
             match &event {
-                HarnessEvent::VerificationFinished { worker_id, report } => {
+                // Going back to its worker on its own: nothing for the head agent to do.
+                HarnessEvent::VerificationFinished { fixing: true, .. } => {}
+                HarnessEvent::VerificationFinished {
+                    worker_id, report, ..
+                } => {
                     tell_head_about_failed_checks(&app, &project, worker_id, report).await;
                 }
                 HarnessEvent::PermissionRequest { request_id, .. } => {

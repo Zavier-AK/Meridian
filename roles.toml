@@ -68,6 +68,10 @@ setup = []
 #                  ideal: a local model costs nothing. Must be readonly or none.
 #   escalate_to  — a second, stronger reviewer, asked only when the first
 #                  calls the change medium or high risk. Its verdict wins.
+#   fix_rounds   — how many times a change whose checks fail (a command, a
+#                  merge conflict, a serious review finding) goes back to its
+#                  worker with what failed, before it reaches you. Default 2;
+#                  0 shows every failure to you as it is.
 #
 # With nothing set, only the free checks run (size, sensitive paths, deletions,
 # code changed without tests) and the change is shown as *unverified* — never
@@ -80,6 +84,7 @@ commands = []
 # reviewer     = "tester"
 # escalate_to  = "architect"
 # timeout_secs = 900
+# fix_rounds   = 2
 
 # ---------------------------------------------------------------------------
 # Limits on the fleet as a whole.
