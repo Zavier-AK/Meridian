@@ -78,6 +78,12 @@ pub struct AppState {
     /// other project is entered in it as it opens.
     directory: harness_core::directory::Directory,
     preview: std::sync::Mutex<Option<Webview>>,
+    /// One opening at a time per project. Opening takes a while (git, the store, the
+    /// fleet probe) and the map is checked before and written after; two openings of
+    /// the same project at once (launch reopening it while the head agent adds it) each
+    /// built an engine, and the second replaced the first in the map while the first's
+    /// event loop and directory entry lived on.
+    opening: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 /// One project's engine, plus what is needed to bring its head agent back after a
