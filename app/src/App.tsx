@@ -259,7 +259,7 @@ export default function App() {
       loadedRoots.current.add(root);
       invoke<Plan[]>("list_plans", { project: root })
         .then((plans) => {
-          const live = plans.find((p) => p.status === "draft" || p.status === "running");
+          const live = plans.find((p) => p.status === "draft" || p.status === "running" || p.status === "paused");
           setPlanBy((prev) => ({ ...prev, [root]: live ?? plans.find((p) => p.status === "finished") ?? null }));
         })
         .catch(() => {});
@@ -1568,6 +1568,7 @@ export default function App() {
             active={activePane === "plan" || activePane === "preview" || activePane === "night" || activePane === "plugin"}
             dot={
               plan?.status === "draft" ||
+              plan?.status === "paused" ||
               (!!night &&
                 (night.status === "running" || (!night.proposed_as && night.experiments.some((e) => e.kept))))
             }
@@ -1579,8 +1580,8 @@ export default function App() {
                 badge:
                   plan?.status === "running"
                     ? `${plan.steps.filter((s) => s.state === "landed").length}/${plan.steps.length}`
-                    : plan?.status === "draft"
-                      ? "draft"
+                    : plan?.status === "draft" || plan?.status === "paused"
+                      ? plan.status
                       : undefined,
                 onSelect: () => setActivePane("plan"),
               },

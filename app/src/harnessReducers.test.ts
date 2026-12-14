@@ -100,6 +100,13 @@ describe("reduceChat", () => {
     expect((chat[0] as { text: string }).text).toContain("1 step.");
   });
 
+  it("says a plan paused by a restart can be carried on", () => {
+    const plan = { id: "p2", title: "Ship", status: "paused", steps: [{}, {}] } as never;
+    const chat = chatOf([ev("plan_updated", { plan })]);
+    expect(chat).toHaveLength(1);
+    expect((chat[0] as { text: string }).text).toContain("paused when Meridian closed");
+  });
+
   it("joins consecutive images from one agent", () => {
     const shot = (path?: string) => ev("tool_image", { run_id: HEAD, tool_use_id: "t", media_type: "image/png", path });
     expect(chatOf([shot("a.png"), shot("b.png"), shot(undefined)])).toEqual([

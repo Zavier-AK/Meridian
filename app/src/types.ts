@@ -36,6 +36,7 @@ export type HarnessEvent =
   | { type: "worker_status_changed"; worker_id: string; status: WorkerStatus }
   | { type: "watch_updated"; finding: WatchFinding }
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
+  | { type: "worker_queued"; worker_id: string; role: string; task: string; context_files?: string[]; plan_id?: string; step_id?: string }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
   | { type: "worker_revising"; worker_id: string; revision: number; feedback: string }
@@ -582,7 +583,8 @@ export type Plan = {
   id: string;
   title: string;
   summary: string;
-  status: "draft" | "running" | "finished" | "discarded";
+  /** `paused`: was running when Meridian closed; nothing moves until it is run again. */
+  status: "draft" | "running" | "paused" | "finished" | "discarded";
   steps: PlanStep[];
 };
 

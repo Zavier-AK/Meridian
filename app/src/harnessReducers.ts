@@ -46,7 +46,7 @@ export function reduceChat(
       // One line per plan, when it first appears: waiting for the person (the dial is on
       // Ask), or already running. Later updates are the Plan tab's business.
       const plan = event.plan;
-      if (plan.status !== "draft" && plan.status !== "running") return prev;
+      if (plan.status !== "draft" && plan.status !== "running" && plan.status !== "paused") return prev;
       if (prev.some((item) => item.kind === "notice" && item.planId === plan.id)) return prev;
       const steps = `${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}`;
       return [
@@ -58,7 +58,9 @@ export function reduceChat(
           text:
             plan.status === "draft"
               ? `Proposed a plan — "${plan.title}", ${steps}. Run it from the Plan tab.`
-              : `Started a plan — "${plan.title}", ${steps}. Follow it on the Plan tab.`,
+              : plan.status === "paused"
+                ? `The plan "${plan.title}" was paused when Meridian closed. Carry on from the Plan tab.`
+                : `Started a plan — "${plan.title}", ${steps}. Follow it on the Plan tab.`,
         },
       ];
     }
