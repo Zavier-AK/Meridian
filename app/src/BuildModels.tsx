@@ -25,6 +25,9 @@ export default function BuildModels({ projectRoot, backends, onRolesChanged }: P
 
   useEffect(() => {
     let cancelled = false;
+    // Another project: its fleet, not the last one's, is what Save may change.
+    setInspection(null);
+    setError(null);
     const load = () =>
       invoke<FleetInspection>("inspect_fleet", { projectRoot, rolesPath: null })
         .then((found) => !cancelled && setInspection(found))
@@ -74,8 +77,9 @@ export default function BuildModels({ projectRoot, backends, onRolesChanged }: P
       </ul>
       {error && <p className="error">{error}</p>}
       {!inspection && !error && <p className="muted">Checking what is installed…</p>}
-      {inspection && <FleetSetup projectRoot={projectRoot} inspection={inspection} onSaved={saved} />}
-      <ChecksPanel projectRoot={projectRoot} />
+      {inspection && <FleetSetup key={projectRoot} projectRoot={projectRoot} inspection={inspection} onSaved={saved} />}
+      {/* One per project: a draft loaded for one project must never be saved to another. */}
+      <ChecksPanel key={projectRoot} projectRoot={projectRoot} />
     </>
   );
 }
