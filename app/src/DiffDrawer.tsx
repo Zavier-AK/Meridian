@@ -751,6 +751,11 @@ function VerificationSection({
               {verification.report.risk} risk
             </span>
             {!verification.report.verified && <span className="badge risk-unverified">unverified</span>}
+            {verification.report.rigor && verification.report.rigor !== "standard" && (
+              <span className="badge risk-pending" title={verification.report.rigor_reason ?? undefined}>
+                {verification.report.rigor} check
+              </span>
+            )}
           </>
         )}
       </h3>

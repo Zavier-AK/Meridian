@@ -31,17 +31,20 @@ pub fn fixable(report: &VerificationReport) -> bool {
             && c.name != "Checkout"
             && matches!(c.status, CheckStatus::Failed | CheckStatus::Error)
     });
-    // The last verdict is the one that counts: a second opinion overrules the first.
+    // The last verdict is the one that counts: a second opinion overrules the first. A
+    // thorough change has its reviewer's medium worries chased too.
+    let thorough = report.rigor == Some(crate::rigor::Rigor::Thorough);
     let serious_review = report
         .checks
         .iter()
         .rfind(|c| c.kind == CheckKind::Review && c.risk.is_some())
         .is_some_and(|review| {
             review.risk == Some(Risk::High)
-                || review
-                    .findings
-                    .iter()
-                    .any(|f| f.severity.eq_ignore_ascii_case("high"))
+                || (thorough && review.risk == Some(Risk::Medium) && !review.findings.is_empty())
+                || review.findings.iter().any(|f| {
+                    f.severity.eq_ignore_ascii_case("high")
+                        || (thorough && f.severity.eq_ignore_ascii_case("medium"))
+                })
         });
     failed_command || serious_review
 }
@@ -112,7 +115,13 @@ impl Harness {
         }
         let (limit, commands) = {
             let registry = self.registry.read().await;
-            (registry.verify.fix_rounds, registry.verify.commands.clone())
+            (
+                report
+                    .rigor
+                    .unwrap_or_default()
+                    .fix_rounds(registry.verify.fix_rounds),
+                registry.verify.commands.clone(),
+            )
         };
         if previous >= limit {
             if previous > 0 {

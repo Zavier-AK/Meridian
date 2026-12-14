@@ -337,6 +337,9 @@ export type VerificationReport = {
   verified: boolean;
   reasons: string[];
   checks: VerifyCheck[];
+  /** How hard it was checked, and why that level. */
+  rigor?: "quick" | "standard" | "thorough";
+  rigor_reason?: string;
 };
 
 export type Verification =

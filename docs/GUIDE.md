@@ -348,6 +348,22 @@ failing" at the top of its reasons if it never got there. A reviewer's medium wo
 the free signals are left to you, since chasing taste never ends. Under **Ask**, nothing
 goes back on its own.
 
+**How hard a change is checked depends on the change.** Each one gets a level:
+
+- **Quick** for prose-only changes (Markdown and text, under 250 lines) or when the head
+  agent delegated with `rigor: quick`. The reviewer is skipped when your commands will run
+  anyway (with no commands it still runs, so nothing goes unchecked), and failures go back
+  at most once.
+- **Standard** for everything else: `[verify]` as written.
+- **Thorough** for anything that touches sensitive paths or is very large, whatever was
+  asked, or when the head agent delegated with `rigor: thorough` (plan steps take it too).
+  The second reviewer always looks, a reviewer's medium worries are sent back as well as
+  serious ones, and the worker gets at least 3 fix rounds. A worker told up front is asked
+  to test its change and review its own diff before finishing.
+
+The level shows on the card beside the risk badge when it isn't standard, with why on
+hover.
+
 The card leads with a **low / medium / high** badge and the reasons for it. **A change
 nothing actually checked is marked *unverified*, never low risk.** The same summary
 reaches the head agent through `check_workers` and `collect`. When a check actually

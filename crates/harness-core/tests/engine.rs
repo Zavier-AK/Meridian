@@ -1537,6 +1537,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         task: task.into(),
         context_files: vec![],
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
+        rigor: None,
     }
 }
 
@@ -3290,4 +3291,135 @@ async fn a_worker_that_failed_on_its_own_account_is_not_retried() {
     assert!(!record.summary.contains("one more go"));
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(revised_by_supervisor(&drain(&mut f.events)), 0);
+}
+
+// ------------------------------------------------------------------- rigor levels
+
+use harness_core::rigor::Rigor;
+
+#[tokio::test]
+async fn a_quick_change_skips_the_review_when_commands_check_it() {
+    let url = review_server(&[(
+        "quick",
+        r#"{"risk_level": "high", "summary": "should never be asked", "findings": []}"#,
+    )])
+    .await;
+    let roles = with_reviewers(&url).replace(
+        "[verify]\n",
+        "[verify]\ncommands = [\"true\"]\nfix_rounds = 0\n",
+    );
+    let mut f = fixture_with(&roles).await;
+    // Prose only: quick without being asked.
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:notes.md:hello", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Quick));
+    assert_eq!(report.rigor_reason.as_deref(), Some("prose only"));
+    let review = report
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::Review)
+        .unwrap();
+    assert_eq!(review.status, CheckStatus::Skipped, "{review:?}");
+    assert!(report.verified, "the command still checked it");
+    assert_eq!(report.risk, Risk::Low);
+}
+
+#[tokio::test]
+async fn a_thorough_change_always_gets_the_second_opinion_and_its_worker_is_told() {
+    let url = review_server(&[
+        (
+            "quick",
+            r#"{"risk_level": "low", "summary": "trivial", "findings": []}"#,
+        ),
+        (
+            "careful",
+            r#"{"risk_level": "low", "summary": "fine on a closer look", "findings": []}"#,
+        ),
+    ])
+    .await;
+    let mut f = fixture_with(&with_reviewers(&url)).await;
+    let record = f
+        .harness
+        .delegate_with(
+            "local_builder",
+            "WRITE:src/lib.rs:fn a() {}",
+            vec![],
+            Some(Rigor::Thorough),
+        )
+        .await
+        .unwrap();
+    assert!(record.task.contains("particular care"), "{}", record.task);
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Thorough));
+    assert_eq!(
+        report
+            .checks
+            .iter()
+            .filter(|c| c.kind == CheckKind::Review)
+            .count(),
+        2,
+        "thorough: the second reviewer looks even after a clean first review"
+    );
+}
+
+#[tokio::test]
+async fn a_sensitive_change_asked_for_as_quick_is_checked_thoroughly() {
+    let mut f = fixture_with(&with_verify("commands = [\"true\"]")).await;
+    let record = f
+        .harness
+        .delegate_with(
+            "local_builder",
+            "WRITE:db/migrations/1.sql:drop table users;",
+            vec![],
+            Some(Rigor::Quick),
+        )
+        .await
+        .unwrap();
+    assert!(record.task.contains("keep it minimal"));
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Thorough));
+    assert!(
+        report
+            .rigor_reason
+            .as_deref()
+            .unwrap()
+            .starts_with("raised"),
+        "{:?}",
+        report.rigor_reason
+    );
+}
+
+#[tokio::test]
+async fn a_thorough_change_gets_more_fix_rounds_and_a_quick_one_fewer() {
+    for (rigor, file, rounds) in [
+        (Rigor::Thorough, "src/lib.rs", 3),
+        (Rigor::Quick, "notes.md", 1),
+    ] {
+        let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]")).await;
+        let record = f
+            .harness
+            .delegate_with(
+                "local_builder",
+                &format!("MOCK-SH:mkdir -p src; echo x >> {file}"),
+                vec![],
+                Some(rigor),
+            )
+            .await
+            .unwrap();
+        f.harness.request_merge(&record.id).await.unwrap();
+        let (_, report) = nth_verification(&mut f, &record.id, rounds as usize + 1).await;
+        assert_eq!(f.harness.auto_fix_rounds(&record.id).await, rounds);
+        assert!(
+            report.reasons[0].contains(&format!("sent back {rounds} time")),
+            "{rigor:?}: {:?}",
+            report.reasons
+        );
+    }
 }
