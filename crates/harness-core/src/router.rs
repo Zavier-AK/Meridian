@@ -56,6 +56,9 @@ pub struct Route {
     /// How long the decision took, in milliseconds.
     #[serde(default)]
     pub millis: u64,
+    /// What the model's decision cost, for the usage meter. Nothing for the rules.
+    #[serde(skip)]
+    pub usage: Option<(crate::event::Usage, Option<f64>)>,
 }
 
 /// A role the router may suggest: its name, and what it is for.
@@ -330,6 +333,7 @@ pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
         reason: reason.to_string(),
         source: Source::Rules,
         millis: 0,
+        usage: None,
     };
 
     let build = contains_any(&text, BUILD_WORDS) || file_like(&text) || text.contains("```");
@@ -383,7 +387,9 @@ struct ModelAnswer {
     reason: String,
 }
 
-fn prompt(message: &str, roles: &[RoleBrief]) -> String {
+/// The router's instructions, as its whole system prompt. They change only when the fleet
+/// does, so back-to-back decisions read them from cache.
+fn instructions(roles: &[RoleBrief]) -> String {
     let roles = roles
         .iter()
         .map(|r| {
@@ -407,8 +413,21 @@ fn prompt(message: &str, roles: &[RoleBrief]) -> String {
          lane: question = a quick question answerable from this folder's files or general knowledge alone, not work; general = writing, planning, email, marketing, research, web tasks, and any question that needs GitHub (repos, pull requests, issues, CI), another project, Meridian's own state (which projects exist or are open, what is waiting for review), the status or progress of work, or anything current; build = changing, testing or reviewing code.\n\
          role: for build only, the best role from this list, else null:\n{roles}\n\
          risk: high if it touches payments, auth, data deletion, migrations, secrets or production; medium for larger changes; else low.\n\n\
-         Message:\n<<<\n{message}\n>>>"
+         The person's message comes next, between <<< and >>>."
     )
+}
+
+/// The message to classify, as the only user turn.
+fn prompt(message: &str) -> String {
+    format!("<<<\n{message}\n>>>")
+}
+
+/// An empty folder to run the router in: it has no tools, and in the project folder the
+/// CLI would still load that project's CLAUDE.md and git status into a one-line answer.
+fn router_dir() -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join("meridian-router");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
 }
 
 /// The first `{...}` in the model's reply, parsed.
@@ -431,6 +450,7 @@ fn parse_answer(text: &str, roles: &[RoleBrief]) -> anyhow::Result<Route> {
         reason: answer.reason.chars().take(80).collect(),
         source: Source::Model,
         millis: 0,
+        usage: None,
     })
 }
 
@@ -439,7 +459,7 @@ impl Decider for Haiku {
         &self,
         message: &str,
         roles: &[RoleBrief],
-        cwd: &Path,
+        _cwd: &Path,
     ) -> anyhow::Result<Route> {
         let spec = WorkerSpec {
             run_id: "router".into(),
@@ -457,10 +477,14 @@ impl Decider for Haiku {
                 max_turns: Some(1),
             },
             // Long messages are cut: the start says what kind of work it is.
-            task: prompt(&message.chars().take(2000).collect::<String>(), roles),
-            cwd: cwd.to_path_buf(),
+            task: prompt(&message.chars().take(2000).collect::<String>()),
+            cwd: router_dir(),
             context_files: Vec::new(),
-            extras: Default::default(),
+            extras: crate::extensions::WorkerExtras {
+                system_prompt: Some(instructions(roles)),
+                ephemeral: true,
+                ..Default::default()
+            },
             resume_session_id: None,
         };
         let (sink, _events) = tokio::sync::mpsc::unbounded_channel();
@@ -468,7 +492,9 @@ impl Decider for Haiku {
         if outcome.is_error {
             anyhow::bail!("the router model failed: {}", outcome.text);
         }
-        parse_answer(&outcome.text, roles)
+        let mut route = parse_answer(&outcome.text, roles)?;
+        route.usage = Some((outcome.usage, outcome.cost_usd));
+        Ok(route)
     }
 }
 
@@ -524,6 +550,23 @@ pub fn hint(route: &Route) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_instructions_stay_put_and_only_the_message_changes() {
+        let a = instructions(&roles());
+        assert!(a.contains("ONE line of JSON"));
+        // Nothing of the message in the cached part.
+        assert!(!a.contains("fix the login bug"));
+        assert_eq!(prompt("fix the login bug"), "<<<\nfix the login bug\n>>>");
+        assert_eq!(a, instructions(&roles()));
+    }
+
+    #[test]
+    fn the_router_runs_outside_the_project() {
+        let dir = router_dir();
+        assert!(dir.is_dir());
+        assert!(!dir.join(".git").exists());
+    }
 
     fn roles() -> Vec<RoleBrief> {
         ["builder", "tester", "reviewer"]

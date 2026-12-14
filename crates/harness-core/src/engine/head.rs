@@ -8,6 +8,17 @@ use super::*;
 /// what a long-resumed one costs.
 pub const HEAD_FRESH_START_TOKENS: u64 = 60_000;
 
+/// Below this many uncached tokens a turn is not worth a warning, whatever its share.
+const CACHE_MISS_MIN_TOKENS: u64 = 20_000;
+
+/// Whether a head agent turn missed the cache: past its process's first turn, it read
+/// at least [`CACHE_MISS_MIN_TOKENS`] uncached and more uncached than cached. The first
+/// turn writes the cache by design, so it never counts.
+pub fn cache_missed(usage: &crate::event::Usage, first_turn: bool) -> bool {
+    let uncached = usage.input_tokens + usage.cache_creation_input_tokens;
+    !first_turn && uncached >= CACHE_MISS_MIN_TOKENS && uncached > usage.cache_read_input_tokens
+}
+
 impl Harness {
     /// Register the head agent's run so [`Harness::note_event`] can attribute its usage.
     ///
@@ -16,6 +27,8 @@ impl Harness {
     /// understate burn by most of it.
     pub async fn register_orchestrator(&self, run_id: &str, model: Option<&str>) {
         *self.orchestrator_run.write().await = Some(run_id.to_string());
+        self.head_turns
+            .store(0, std::sync::atomic::Ordering::SeqCst);
 
         self.store
             .lock()
@@ -317,6 +330,22 @@ impl Harness {
                 // when something went wrong. Worker usage is recorded by `delegate` once
                 // the run settles; recording it here too would double count it.
                 if is_head(run_id) {
+                    let turn = self
+                        .head_turns
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if cache_missed(usage, turn == 0) {
+                        tracing::warn!(
+                            "head agent turn missed the cache: {} uncached, {} cached",
+                            usage.input_tokens + usage.cache_creation_input_tokens,
+                            usage.cache_read_input_tokens
+                        );
+                        self.record(HarnessEvent::CacheMiss {
+                            run_id: run_id.clone(),
+                            uncached: usage.input_tokens + usage.cache_creation_input_tokens,
+                            cached: usage.cache_read_input_tokens,
+                        })
+                        .await;
+                    }
                     self.store
                         .lock()
                         .await
@@ -530,10 +559,86 @@ impl Harness {
         }
     }
 
+    /// Count a run made outside the fleet (the side chat, the router) in the usage meter,
+    /// under `kind` as its role. Without this their tokens came off the subscription
+    /// without ever showing in Meridian's own count.
+    pub async fn record_side_usage(
+        &self,
+        kind: &str,
+        model: Option<&str>,
+        usage: &crate::event::Usage,
+        cost_usd: Option<f64>,
+    ) {
+        if usage.total_input() == 0 && usage.output_tokens == 0 {
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let run_id = format!("{kind}-{nanos}");
+        let store = self.store.lock().await;
+        let recorded = store
+            .create_run(
+                &run_id,
+                &self.session_id,
+                kind,
+                Provider::Claude.as_str(),
+                model,
+                crate::roles::Isolation::Readonly.as_str(),
+            )
+            .and_then(|_| {
+                store.record_usage(
+                    &self.session_id,
+                    &run_id,
+                    Provider::Claude.as_str(),
+                    model,
+                    usage,
+                    cost_usd,
+                )
+            })
+            .and_then(|_| store.finish_run(&run_id, "done"));
+        if let Err(err) = recorded {
+            tracing::warn!("could not count the {kind}'s usage: {err:#}");
+        }
+    }
+
+    /// Whether the head agent is in the middle of a turn.
+    pub fn head_is_busy(&self) -> bool {
+        self.head_busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A turn is starting that no person's message or recorded notice announced.
+    pub fn mark_head_busy(&self) {
+        self.head_busy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether `run_id` is the head agent's run.
+    pub async fn is_head_run(&self, run_id: &str) -> bool {
+        self.orchestrator_run.read().await.as_deref() == Some(run_id)
+    }
+
+    /// Keep a notice the head agent will read with its next turn, without starting one.
+    pub async fn record_held_notice(&self, text: &str) {
+        let run_id = self
+            .orchestrator_run
+            .read()
+            .await
+            .clone()
+            .unwrap_or_default();
+        self.record(HarnessEvent::HeadNotice {
+            run_id,
+            text: text.to_string(),
+            held: true,
+        })
+        .await;
+    }
+
     pub async fn record_head_event(&self, event: HarnessEvent) {
         if matches!(
             event,
-            HarnessEvent::UserMessage { .. } | HarnessEvent::HeadNotice { .. }
+            HarnessEvent::UserMessage { .. } | HarnessEvent::HeadNotice { held: false, .. }
         ) {
             self.head_busy
                 .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -553,5 +658,31 @@ impl Harness {
             .display()
             .to_string();
         self.store.lock().await.project_history(&key, limit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::Usage;
+
+    fn usage(written: u64, read: u64) -> Usage {
+        Usage {
+            input_tokens: 50,
+            cache_creation_input_tokens: written,
+            cache_read_input_tokens: read,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_later_turn_that_rewrites_its_conversation_missed_the_cache() {
+        assert!(cache_missed(&usage(80_000, 2_000), false));
+        // A healthy turn: the conversation comes from cache, only the new part is written.
+        assert!(!cache_missed(&usage(3_000, 80_000), false));
+        // The first turn of a process writes the cache by design.
+        assert!(!cache_missed(&usage(80_000, 0), true));
+        // Too small to matter, whatever the share.
+        assert!(!cache_missed(&usage(5_000, 0), false));
     }
 }

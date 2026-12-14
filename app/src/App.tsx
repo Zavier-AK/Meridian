@@ -680,8 +680,10 @@ export default function App() {
         setRateLimited(payload.error === "rate_limit");
       }
       if (payload.type === "turn_interrupted") setBusy(false);
-      // Meridian told the head agent something (a worker finished): that starts a turn.
-      if (payload.type === "head_notice" && payload.run_id === headRun.current) setBusy(true);
+      // Meridian told the head agent something (a worker failed): that starts a turn. A
+      // held notice waits for its next turn instead.
+      if (payload.type === "head_notice" && !payload.held && payload.run_id === headRun.current)
+        setBusy(true);
       // Its process died mid-turn: nothing more is coming for that turn.
       if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
       if (payload.type === "plan_updated") {
@@ -2020,6 +2022,10 @@ function reduceChat(
       if (event.run_id !== headRun.current) return prev;
       return [...prev, { kind: "notice", tone: "info", text: noticeLine(event.text) }];
 
+    case "cache_miss":
+      if (event.run_id !== headRun.current) return prev;
+      return [...prev, { kind: "notice", tone: "warn", text: cacheMissLine(event.uncached) }];
+
     case "note_written":
       return [...prev, { kind: "note", path: event.path, created: event.created }];
 
@@ -2591,6 +2597,9 @@ function historyToChat(events: HarnessEvent[]): ChatItem[] {
       case "head_notice":
         items.push({ kind: "notice", tone: "info", text: noticeLine(event.text) });
         break;
+      case "cache_miss":
+        items.push({ kind: "notice", tone: "warn", text: cacheMissLine(event.uncached) });
+        break;
       case "conversation_reset":
         // Earlier conversations stay readable above a divider; the head agent only
         // remembers what comes after the last one.
@@ -2616,6 +2625,12 @@ function historyToChat(events: HarnessEvent[]): ChatItem[] {
 }
 
 /** A harness notice to the head agent, as the chat shows it: Meridian's, not yours. */
+/** A head agent turn that paid full price for its conversation. */
+function cacheMissLine(uncached: number): string {
+  const k = Math.round(uncached / 1000);
+  return `That turn read ${k}k tokens without the cache. Once after a quiet hour is normal; if it keeps happening, something is changing the head agent's prompt.`;
+}
+
 function noticeLine(text: string): string {
   return `Meridian told the head agent: ${text}`;
 }

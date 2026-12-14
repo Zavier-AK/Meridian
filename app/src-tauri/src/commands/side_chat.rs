@@ -66,10 +66,15 @@ pub(crate) struct SideChat {
     pub messages: Vec<SideMessage>,
 }
 
+/// How the brief reaches the model. Bumped when that changes, so a conversation started
+/// the old way starts over: the CLI keeps a conversation's first system prompt for good.
+const BRIEF_DELIVERY: &str = "system-prompt";
+
 /// A short fingerprint of a brief, to tell when it changed.
 fn brief_id(brief: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    BRIEF_DELIVERY.hash(&mut hasher);
     brief.hash(&mut hasher);
     format!("{:016x}", hasher.finish())
 }
@@ -103,8 +108,9 @@ fn save(project_root: &Path, chat: &SideChat) -> Result<(), String> {
 }
 
 /// Read-only: files, and the same GitHub reads the head agent runs without asking. A
-/// `gh` command outside those is refused, since nobody is there to allow it.
-fn role(brief: String) -> Role {
+/// `gh` command outside those is refused, since nobody is there to allow it. The brief
+/// goes in as the whole system prompt (see [`extras`]), not on the role.
+fn role() -> Role {
     let mut tools: Vec<String> = vec!["Read".into(), "Grep".into(), "Glob".into()];
     tools.extend(
         harness_core::orchestrator::HEAD_GITHUB_READS
@@ -116,12 +122,22 @@ fn role(brief: String) -> Role {
         model: Some(MODEL.into()),
         isolation: Isolation::Readonly,
         tools,
-        brief: Some(brief),
+        brief: None,
         permission_mode: None,
         base_url: None,
         provider_opts: Default::default(),
         fallback_role: None,
         max_turns: Some(MAX_TURNS),
+    }
+}
+
+/// The brief replaces Claude Code's own system prompt, which is written for an agent that
+/// edits code and runs commands: several thousand tokens the side chat would pay on every
+/// question whose cache has gone cold, about tools it doesn't have.
+fn extras(brief: String) -> harness_core::extensions::WorkerExtras {
+    harness_core::extensions::WorkerExtras {
+        system_prompt: Some(brief),
+        ..Default::default()
     }
 }
 
@@ -137,7 +153,11 @@ pub(crate) fn side_chat_clear(project_root: String) -> Result<(), String> {
 
 /// Ask one question and wait for the answer. The question and the answer are both kept.
 #[tauri::command]
-pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<SideChat, String> {
+pub(crate) async fn side_chat_ask(
+    state: tauri::State<'_, crate::AppState>,
+    project_root: String,
+    text: String,
+) -> Result<SideChat, String> {
     let root = PathBuf::from(&project_root);
     let text = text.trim().to_string();
     if text.is_empty() {
@@ -159,12 +179,12 @@ pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<
     let spec = WorkerSpec {
         run_id: format!("side-{}", chat.messages.len()),
         role_name: "side chat".into(),
-        role: role(brief),
+        role: role(),
         task: text,
         // Read-only by its tools, so it reads the project itself, not a worktree.
         cwd: root.clone(),
         context_files: Vec::new(),
-        extras: Default::default(),
+        extras: extras(brief),
         resume_session_id: resume,
     };
     // Nobody watches the side chat's tool calls; only its answer is shown.
@@ -177,6 +197,14 @@ pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<
             ..Default::default()
         },
     };
+
+    if let Ok(harness) =
+        crate::commands::sessions::harness_for(&state, Some(project_root.clone())).await
+    {
+        harness
+            .record_side_usage("side chat", Some(MODEL), &outcome.usage, outcome.cost_usd)
+            .await;
+    }
 
     // A conversation that can't be resumed (deleted, or from another machine) starts
     // over rather than failing every question after it.
@@ -218,7 +246,7 @@ mod tests {
 
     #[test]
     fn the_role_can_only_read() {
-        let role = role(BRIEF.into());
+        let role = role();
         let tools = role.effective_tools();
         assert_eq!(&tools[..3], ["Read", "Grep", "Glob"]);
         // Beyond files, only the GitHub reads: no bare Bash, nothing that edits.
@@ -229,6 +257,25 @@ mod tests {
         assert!(!tools.iter().any(|t| t == "Bash"));
         assert!(role.denied_tools().iter().any(|t| t == "Edit"));
         assert_eq!(role.model.as_deref(), Some(MODEL));
+    }
+
+    #[test]
+    fn the_brief_replaces_the_coding_agents_system_prompt() {
+        let extras = extras(BRIEF.into());
+        assert_eq!(extras.system_prompt.as_deref(), Some(BRIEF));
+        // Said once, as the system prompt; not again in every first message.
+        assert!(role().brief.is_none());
+        // The conversation is resumed between questions, so it must be saved.
+        assert!(!extras.ephemeral);
+    }
+
+    #[test]
+    fn a_conversation_from_before_the_brief_moved_starts_over() {
+        // Same brief text, but its id now says how it was delivered.
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        std::hash::Hash::hash(BRIEF, &mut hasher);
+        let old = format!("{:016x}", std::hash::Hasher::finish(&hasher));
+        assert_ne!(brief_id(BRIEF), old);
     }
 
     #[tokio::test]

@@ -91,6 +91,99 @@ fn tools_flag(role: &Role, skills: bool) -> String {
     format!("--tools={}", tools.join(","))
 }
 
+/// Which of the CLI's trimming flags this `claude` understands, read from its `--help`.
+///
+/// An older CLI refuses a flag it doesn't know and the run fails outright, so a flag is
+/// only passed once the installed CLI has been seen to list it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CliFlags {
+    pub strict_mcp_config: bool,
+    pub exclude_dynamic_sections: bool,
+    pub disable_slash_commands: bool,
+    pub no_session_persistence: bool,
+}
+
+impl CliFlags {
+    pub fn from_help(help: &str) -> Self {
+        Self {
+            strict_mcp_config: help.contains("--strict-mcp-config"),
+            exclude_dynamic_sections: help.contains("--exclude-dynamic-system-prompt-sections"),
+            disable_slash_commands: help.contains("--disable-slash-commands"),
+            no_session_persistence: help.contains("--no-session-persistence"),
+        }
+    }
+}
+
+/// The installed CLI's flags, asked once per launch of the app. A CLI that can't be asked
+/// gets none of them, which is how every run worked before.
+pub async fn cli_flags() -> CliFlags {
+    static FLAGS: tokio::sync::OnceCell<CliFlags> = tokio::sync::OnceCell::const_new();
+    *FLAGS
+        .get_or_init(|| async {
+            let output = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                Command::new("claude").arg("--help").output(),
+            )
+            .await;
+            match output {
+                Ok(Ok(out)) => CliFlags::from_help(&String::from_utf8_lossy(&out.stdout)),
+                _ => CliFlags::default(),
+            }
+        })
+        .await
+}
+
+/// MCP servers a role's allow-list names that Meridian doesn't connect itself: ones the
+/// person set up in Claude Code directly. Such a role keeps the CLI's own MCP config.
+fn needs_outside_mcp(role: &Role, extras: &crate::extensions::WorkerExtras) -> bool {
+    role.tools.iter().any(|tool| {
+        tool.strip_prefix("mcp__")
+            .map(|rest| rest.split("__").next().unwrap_or(rest))
+            .is_some_and(|server| !extras.mcp_servers.contains_key(server))
+    })
+}
+
+/// What a one-shot run leaves out of the CLI's defaults, so its prompt carries only what
+/// it uses.
+///
+/// * MCP servers from the person's own Claude Code config: Meridian passes the servers it
+///   manages with `--mcp-config`, and a worker can't call one its role doesn't list, so
+///   the rest are tool definitions paid for and never used.
+/// * The per-machine part of the system prompt (working directory, git status), moved to
+///   the first message. Every worker runs in its own worktree, so with it in the system
+///   prompt no two workers share a cached prefix; without it, workers of the same role
+///   started within minutes of each other read the prefix from cache.
+/// * Skills and slash commands when Meridian gave it none.
+/// * The CLI's whole system prompt, for a run that brings its own.
+fn lean_args(
+    role: &Role,
+    extras: &crate::extensions::WorkerExtras,
+    flags: CliFlags,
+) -> Vec<String> {
+    let mut args = Vec::new();
+    if flags.strict_mcp_config && !needs_outside_mcp(role, extras) {
+        args.push("--strict-mcp-config".into());
+    }
+    match &extras.system_prompt {
+        Some(prompt) => {
+            args.push("--system-prompt".into());
+            args.push(prompt.clone());
+        }
+        // Only applies to the CLI's own prompt; ignored beside `--system-prompt`.
+        None if flags.exclude_dynamic_sections => {
+            args.push("--exclude-dynamic-system-prompt-sections".into());
+        }
+        None => {}
+    }
+    if flags.disable_slash_commands && extras.plugin_dir.is_none() {
+        args.push("--disable-slash-commands".into());
+    }
+    if flags.no_session_persistence && extras.ephemeral {
+        args.push("--no-session-persistence".into());
+    }
+    args
+}
+
 fn session_args(
     role: &Role,
     mcp_config: Option<&str>,
@@ -189,6 +282,7 @@ pub async fn run(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcome> {
     // swallow the prompt as another config.
     let mut args = spec.extras.claude_args();
     args.extend(base_args(&spec.role, false, false));
+    args.extend(lean_args(&spec.role, &spec.extras, cli_flags().await));
     args.push(tools_flag(&spec.role, spec.extras.plugin_dir.is_some()));
     match &spec.resume_session_id {
         // Carrying on: the brief and the files are already in the conversation.
@@ -646,6 +740,79 @@ mod tests {
             arg_value(&args, "--mcp-config"),
             Some(r#"{"mcpServers":{}}"#)
         );
+    }
+
+    fn all_flags() -> CliFlags {
+        CliFlags::from_help(
+            "--strict-mcp-config --exclude-dynamic-system-prompt-sections \
+             --disable-slash-commands --no-session-persistence",
+        )
+    }
+
+    #[test]
+    fn flags_are_used_only_when_the_installed_cli_lists_them() {
+        assert_eq!(
+            CliFlags::from_help("Usage: claude [options]"),
+            CliFlags::default()
+        );
+        let args = lean_args(
+            &role(Isolation::Worktree, &["Read"]),
+            &Default::default(),
+            CliFlags::default(),
+        );
+        assert!(args.is_empty(), "an older CLI would refuse these: {args:?}");
+    }
+
+    #[test]
+    fn a_worker_skips_outside_mcp_servers_and_shares_a_cacheable_prefix() {
+        let args = lean_args(
+            &role(Isolation::Worktree, &["Read", "Edit"]),
+            &Default::default(),
+            all_flags(),
+        );
+        assert!(args.contains(&"--strict-mcp-config".to_string()));
+        assert!(args.contains(&"--exclude-dynamic-system-prompt-sections".to_string()));
+        assert!(args.contains(&"--disable-slash-commands".to_string()));
+        // A worker's session can be resumed for a revision.
+        assert!(!args.contains(&"--no-session-persistence".to_string()));
+    }
+
+    #[test]
+    fn a_role_that_lists_a_server_meridian_does_not_manage_keeps_the_clis_config() {
+        let mut extras = crate::extensions::WorkerExtras::default();
+        extras
+            .mcp_servers
+            .insert("linear".into(), serde_json::json!({"url": "https://x"}));
+        let ours = role(Isolation::Worktree, &["Read", "mcp__linear__create_issue"]);
+        assert!(lean_args(&ours, &extras, all_flags()).contains(&"--strict-mcp-config".into()));
+        let theirs = role(Isolation::Worktree, &["Read", "mcp__github"]);
+        assert!(!lean_args(&theirs, &extras, all_flags()).contains(&"--strict-mcp-config".into()));
+    }
+
+    #[test]
+    fn skills_keep_slash_commands_and_an_own_prompt_replaces_the_clis() {
+        let extras = crate::extensions::WorkerExtras {
+            plugin_dir: Some("/tmp/skills".into()),
+            system_prompt: Some("Classify.".into()),
+            ephemeral: true,
+            ..Default::default()
+        };
+        let args = lean_args(&role(Isolation::None, &[]), &extras, all_flags());
+        assert!(!args.contains(&"--disable-slash-commands".to_string()));
+        assert_eq!(arg_value(&args, "--system-prompt"), Some("Classify."));
+        // Ignored by the CLI beside its own prompt, so not sent.
+        assert!(!args.contains(&"--exclude-dynamic-system-prompt-sections".to_string()));
+        assert!(args.contains(&"--no-session-persistence".to_string()));
+    }
+
+    #[test]
+    fn the_real_cli_help_is_recognised() {
+        // Lines as `claude --help` (2.1.346) prints them, wrapped.
+        let help = "  --disable-slash-commands              Disable all skills and commands\n\
+                    \x20 --exclude-dynamic-system-prompt-sections\n\
+                    \x20 --no-session-persistence              Don't save sessions\n\
+                    \x20 --strict-mcp-config                   Only use MCP servers";
+        assert_eq!(CliFlags::from_help(help), all_flags());
     }
 
     #[test]
