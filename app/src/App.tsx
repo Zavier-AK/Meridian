@@ -1043,7 +1043,8 @@ export default function App() {
     }
   }
 
-  async function resolveMerge(workerId: string, approve: boolean) {
+  /** `rethrow` lets a batch (Merge all) stop at the first merge that fails. */
+  async function resolveMerge(workerId: string, approve: boolean, rethrow = false) {
     try {
       await invoke(approve ? "approve_merge" : "reject_merge", { workerId, project: projectOf(workerId) });
       // A merge announces itself (with Undo) through its `merge_landed` event.
@@ -1058,6 +1059,7 @@ export default function App() {
       setSelectedWorker(null);
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+      if (rethrow) throw err;
     }
   }
 
@@ -1392,7 +1394,7 @@ export default function App() {
       kind: "review",
       category: "build",
       rank,
-      safeMerge: safe ? () => resolveMerge(worker.id, true) : undefined,
+      safeMerge: safe ? () => resolveMerge(worker.id, true, true) : undefined,
       title: `${worker.role}: ${firstLine(worker.task ?? worker.summary ?? "a change")}`,
       sub: [report ? `${report.verified ? report.risk : "unverified"} risk` : checking ? "checking" : null, size, worker.status === "failed" ? "failed" : null]
         .filter(Boolean)
