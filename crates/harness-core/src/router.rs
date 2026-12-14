@@ -56,6 +56,9 @@ pub struct Route {
     /// How long the decision took, in milliseconds.
     #[serde(default)]
     pub millis: u64,
+    /// What the model's decision cost, for the usage meter. Nothing for the rules.
+    #[serde(skip)]
+    pub usage: Option<(crate::event::Usage, Option<f64>)>,
 }
 
 /// A role the router may suggest: its name, and what it is for.
@@ -330,6 +333,7 @@ pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
         reason: reason.to_string(),
         source: Source::Rules,
         millis: 0,
+        usage: None,
     };
 
     let build = contains_any(&text, BUILD_WORDS) || file_like(&text) || text.contains("```");
@@ -446,6 +450,7 @@ fn parse_answer(text: &str, roles: &[RoleBrief]) -> anyhow::Result<Route> {
         reason: answer.reason.chars().take(80).collect(),
         source: Source::Model,
         millis: 0,
+        usage: None,
     })
 }
 
@@ -487,7 +492,9 @@ impl Decider for Haiku {
         if outcome.is_error {
             anyhow::bail!("the router model failed: {}", outcome.text);
         }
-        parse_answer(&outcome.text, roles)
+        let mut route = parse_answer(&outcome.text, roles)?;
+        route.usage = Some((outcome.usage, outcome.cost_usd));
+        Ok(route)
     }
 }
 

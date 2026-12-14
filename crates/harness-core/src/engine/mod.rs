@@ -430,6 +430,11 @@ impl Harness {
         self.store.lock().await.usage_window(seconds)
     }
 
+    /// [`crate::store::Store::usage_by_role`].
+    pub async fn usage_by_role(&self, seconds: i64) -> Result<Vec<crate::store::ProviderUsage>> {
+        self.store.lock().await.usage_by_role(seconds)
+    }
+
     pub async fn session_usage(&self) -> Result<crate::store::ProviderUsage> {
         self.store.lock().await.session_usage(&self.session_id)
     }

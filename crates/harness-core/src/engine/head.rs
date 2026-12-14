@@ -530,6 +530,50 @@ impl Harness {
         }
     }
 
+    /// Count a run made outside the fleet (the side chat, the router) in the usage meter,
+    /// under `kind` as its role. Without this their tokens came off the subscription
+    /// without ever showing in Meridian's own count.
+    pub async fn record_side_usage(
+        &self,
+        kind: &str,
+        model: Option<&str>,
+        usage: &crate::event::Usage,
+        cost_usd: Option<f64>,
+    ) {
+        if usage.total_input() == 0 && usage.output_tokens == 0 {
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let run_id = format!("{kind}-{nanos}");
+        let store = self.store.lock().await;
+        let recorded = store
+            .create_run(
+                &run_id,
+                &self.session_id,
+                kind,
+                Provider::Claude.as_str(),
+                model,
+                crate::roles::Isolation::Readonly.as_str(),
+            )
+            .and_then(|_| {
+                store.record_usage(
+                    &self.session_id,
+                    &run_id,
+                    Provider::Claude.as_str(),
+                    model,
+                    usage,
+                    cost_usd,
+                )
+            })
+            .and_then(|_| store.finish_run(&run_id, "done"));
+        if let Err(err) = recorded {
+            tracing::warn!("could not count the {kind}'s usage: {err:#}");
+        }
+    }
+
     /// Whether the head agent is in the middle of a turn.
     pub fn head_is_busy(&self) -> bool {
         self.head_busy.load(std::sync::atomic::Ordering::SeqCst)

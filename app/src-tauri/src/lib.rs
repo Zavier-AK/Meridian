@@ -241,6 +241,7 @@ pub fn run() {
             commands::workers::approve_merge,
             commands::workers::reject_merge,
             commands::account::usage,
+            commands::account::usage_by_role,
             commands::preview::probe_preview_servers,
             commands::preview::create_preview,
             commands::preview::set_preview_bounds,

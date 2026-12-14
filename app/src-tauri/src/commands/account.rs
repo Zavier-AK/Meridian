@@ -101,6 +101,49 @@ pub(crate) async fn usage(
     Ok(totals.into_values().collect())
 }
 
+/// Where the tokens went over the trailing window: per role (the head agent, each worker
+/// role, the side chat, the router), summed across open projects, biggest first. The
+/// `provider` field carries the role.
+#[tauri::command]
+pub(crate) async fn usage_by_role(
+    state: State<'_, AppState>,
+    hours: i64,
+) -> Result<Vec<UsageView>, String> {
+    let projects = state.projects.lock().await;
+    let mut totals: std::collections::BTreeMap<String, UsageView> = Default::default();
+    for session in projects.values() {
+        let rows = session
+            .harness
+            .usage_by_role(hours * 3600)
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        for row in rows {
+            let entry = totals
+                .entry(row.provider.clone())
+                .or_insert_with(|| UsageView {
+                    provider: row.provider.clone(),
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    cache_creation_tokens: 0,
+                    cache_read_tokens: 0,
+                    cost_usd: 0.0,
+                    runs: 0,
+                });
+            entry.input_tokens += row.usage.input_tokens;
+            entry.output_tokens += row.usage.output_tokens;
+            entry.cache_creation_tokens += row.usage.cache_creation_input_tokens;
+            entry.cache_read_tokens += row.usage.cache_read_input_tokens;
+            entry.cost_usd += row.cost_usd;
+            entry.runs += row.runs;
+        }
+    }
+    let mut rows: Vec<UsageView> = totals.into_values().collect();
+    rows.sort_by_key(|r| {
+        std::cmp::Reverse(r.input_tokens + r.cache_creation_tokens + r.cache_read_tokens)
+    });
+    Ok(rows)
+}
+
 /// Subscription headroom, as far as it is actually knowable.
 ///
 /// Deliberately separate from `usage`: that reports what this harness has spent, which is

@@ -153,7 +153,11 @@ pub(crate) fn side_chat_clear(project_root: String) -> Result<(), String> {
 
 /// Ask one question and wait for the answer. The question and the answer are both kept.
 #[tauri::command]
-pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<SideChat, String> {
+pub(crate) async fn side_chat_ask(
+    state: tauri::State<'_, crate::AppState>,
+    project_root: String,
+    text: String,
+) -> Result<SideChat, String> {
     let root = PathBuf::from(&project_root);
     let text = text.trim().to_string();
     if text.is_empty() {
@@ -193,6 +197,14 @@ pub(crate) async fn side_chat_ask(project_root: String, text: String) -> Result<
             ..Default::default()
         },
     };
+
+    if let Ok(harness) =
+        crate::commands::sessions::harness_for(&state, Some(project_root.clone())).await
+    {
+        harness
+            .record_side_usage("side chat", Some(MODEL), &outcome.usage, outcome.cost_usd)
+            .await;
+    }
 
     // A conversation that can't be resumed (deleted, or from another machine) starts
     // over rather than failing every question after it.

@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
 import type { ProviderQuota, QuotaReport, UsageRow } from "./types";
 import { totalInput } from "./types";
 
@@ -10,6 +12,12 @@ type Props = {
 const LABEL: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
+};
+
+const ROLE_LABEL: Record<string, string> = {
+  orchestrator: "Head agent",
+  "side chat": "Side chat",
+  router: "Router",
 };
 
 /**
@@ -49,6 +57,8 @@ export default function LimitsPanel({ quotas, usage, onClose }: Props) {
         {quotas?.providers.map((quota) => (
           <Provider key={quota.provider} quota={quota} spent={spent.get(quota.provider)} />
         ))}
+
+        <ByRole />
 
         <p className="muted limits-footnote">
           Token counts are what this harness has spent in the last 5 hours, summed across
@@ -94,6 +104,43 @@ function Provider({ quota, spent }: { quota: ProviderQuota; spent?: UsageRow }) 
       </p>
     </section>
   );
+}
+
+/**
+ * Where the tokens went: per role, biggest first, with how much of what each read came
+ * from cache. A low cache share on a busy role is the first thing to look at.
+ */
+function ByRole() {
+  const [rows, setRows] = useState<UsageRow[] | null>(null);
+  useEffect(() => {
+    invoke<UsageRow[]>("usage_by_role", { hours: 5 })
+      .then(setRows)
+      .catch(() => setRows([]));
+  }, []);
+  if (!rows || rows.length === 0) return null;
+  return (
+    <section className="quota">
+      <h3>By role</h3>
+      {rows.map((row) => {
+        const read = totalInput(spentUsage(row));
+        const cached = read > 0 ? Math.round((row.cache_read_tokens / read) * 100) : 0;
+        return (
+          <div className="quota-row" key={row.provider}>
+            <span>{ROLE_LABEL[row.provider] ?? row.provider}</span>
+            <span className="mono">
+              {compact(read)} in · {cached}% cached · {row.runs} run{row.runs === 1 ? "" : "s"}
+            </span>
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+function compact(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
 }
 
 /** `UsageRow` names its cache fields differently from `Usage`; bridge the two. */
