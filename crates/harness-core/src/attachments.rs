@@ -47,16 +47,15 @@ pub fn sniff(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
 }
 
 /// Check each image and save it under `<project>/.harness/attachments/`.
+///
+/// All or nothing: every image is checked before any is written, and if writing one
+/// fails, the ones already written are removed, so a refused message leaves no files.
 pub fn save(project_root: &Path, inputs: &[ImageInput]) -> Result<Vec<Image>> {
     if inputs.len() > MAX_IMAGES {
         bail!("at most {MAX_IMAGES} images per message");
     }
-    // Absolute, whatever the caller passed: a worker in its own worktree must be able
-    // to open the path as written.
-    let root = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
-    let dir = root.join(".harness").join("attachments");
-    let mut images = Vec::new();
-    for input in inputs.iter() {
+    let mut checked = Vec::with_capacity(inputs.len());
+    for input in inputs {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(input.data.trim())
             .context("an attached image isn't valid base64")?;
@@ -69,10 +68,27 @@ pub fn save(project_root: &Path, inputs: &[ImageInput]) -> Result<Vec<Image>> {
         let Some((media_type, ext)) = sniff(&bytes) else {
             bail!("an attachment isn't a PNG, JPEG, GIF or WebP image");
         };
-        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let filename = format!("{}.{ext}", Uuid::new_v4());
-        let path = dir.join(&filename);
-        std::fs::write(&path, &bytes).with_context(|| format!("saving {}", path.display()))?;
+        checked.push((input, bytes, media_type, ext));
+    }
+    if checked.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    // Absolute, whatever the caller passed: a worker in its own worktree must be able
+    // to open the path as written.
+    let root = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let dir = root.join(".harness").join("attachments");
+    std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut images: Vec<Image> = Vec::with_capacity(checked.len());
+    for (input, bytes, media_type, ext) in checked {
+        let path = dir.join(format!("{}.{ext}", Uuid::new_v4()));
+        if let Err(error) = std::fs::write(&path, &bytes) {
+            let _ = std::fs::remove_file(&path);
+            for image in &images {
+                let _ = std::fs::remove_file(&image.path);
+            }
+            return Err(error).with_context(|| format!("saving {}", path.display()));
+        }
         images.push(Image {
             media_type,
             data: input.data.trim().to_string(),
@@ -252,6 +268,25 @@ mod tests {
             rel.push("..");
         }
         rel.join(path.strip_prefix("/").unwrap())
+    }
+
+    #[test]
+    fn a_refused_message_leaves_no_images_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = ImageInput {
+            media_type: "image/png".into(),
+            data: PNG_1X1.into(),
+        };
+        let bad = ImageInput {
+            media_type: "image/png".into(),
+            data: base64::engine::general_purpose::STANDARD.encode(b"not an image"),
+        };
+        assert!(save(dir.path(), &[good.clone(), good.clone(), bad]).is_err());
+        let attachments = dir.path().join(".harness/attachments");
+        let left = std::fs::read_dir(&attachments)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        assert_eq!(left, 0, "the good images before the bad one were not kept");
     }
 
     #[test]
