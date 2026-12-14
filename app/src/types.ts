@@ -828,10 +828,17 @@ export type Flow = {
   project?: string;
 };
 
-/** 8,412 → "8.4k": prompt sizes, where the exact count is noise. */
+/** 8,412 → "8.4k", 1,250,000 → "1.3M": prompt sizes, where the exact count is noise. */
 export function compactTokens(tokens: number): string {
-  if (tokens < 1000) return String(tokens);
-  return `${(tokens / 1000).toFixed(tokens < 10_000 ? 1 : 0)}k`;
+  if (!Number.isFinite(tokens)) return "—";
+  const n = Math.max(0, Math.round(tokens));
+  if (n < 1000) return String(n);
+  // Rounded first, so 9,960 reads "10k" rather than "10.0k" and 999,800 "1M" not "1000k".
+  const k = n / 1000;
+  if (Number(k.toFixed(1)) < 10) return `${k.toFixed(1)}k`;
+  if (Math.round(k) < 1000) return `${Math.round(k)}k`;
+  const m = n / 1_000_000;
+  return Number(m.toFixed(1)) < 10 ? `${m.toFixed(1).replace(/\.0$/, "")}M` : `${Math.round(m)}M`;
 }
 
 // ---------- Plugins ----------
