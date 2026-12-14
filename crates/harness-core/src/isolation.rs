@@ -389,6 +389,14 @@ impl Workspaces {
     /// Found by name, because the hook puts every worktree at the same place ours go, on a
     /// branch named the same way. `None` if there is no such worktree.
     pub fn adopt(&self, worker_id: &str, isolation: Isolation) -> Option<Workspace> {
+        // One folder inside the worktree directory, never a path out of it.
+        if worker_id.is_empty()
+            || worker_id == "."
+            || worker_id.contains(['/', '\\'])
+            || worker_id.contains("..")
+        {
+            return None;
+        }
         let path = self.project_root.join(WORKTREE_DIR).join(worker_id);
         path.is_dir().then(|| Workspace {
             cwd: path,
@@ -1882,6 +1890,22 @@ mod tests {
         assert!(workspaces
             .adopt("agent-missing", Isolation::Worktree)
             .is_none());
+    }
+
+    /// A native subagent's id comes from the CLI's stream. One that walks out of the
+    /// worktree folder must not make some other directory a workspace to commit in and
+    /// tear down.
+    #[tokio::test]
+    async fn adopting_refuses_a_name_that_leaves_the_worktree_folder() {
+        let (dir, workspaces) = scratch_repo().await;
+        std::fs::create_dir_all(dir.path().join(".harness/worktrees")).unwrap();
+        std::fs::create_dir_all(dir.path().join("src")).unwrap();
+        for name in ["../../src", "..", "a/../../..", "", "."] {
+            assert!(
+                workspaces.adopt(name, Isolation::Worktree).is_none(),
+                "{name:?} should not be adopted"
+            );
+        }
     }
 
     #[tokio::test]
