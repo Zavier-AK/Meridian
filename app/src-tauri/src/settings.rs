@@ -306,13 +306,87 @@ pub fn path() -> Option<PathBuf> {
     Some(harness_core::extensions::app_data_dir()?.join(FILE))
 }
 
+impl Settings {
+    /// Valid settings, keeping every part that is valid and putting back the default for
+    /// each part that isn't.
+    ///
+    /// Loading used to throw the whole file away over one bad value: a font or a
+    /// background style a later version dropped, a colour edited by hand. Everything went
+    /// back to defaults, the home folder included, so the next launch opened a different
+    /// home with none of its chats, and the next save wrote the defaults over the file.
+    pub fn repaired(self) -> Settings {
+        if let Ok(valid) = self.clone().validated() {
+            return valid;
+        }
+        let d = Settings::default();
+        // Each part on its own over the defaults, which are valid: any failure is that
+        // part's.
+        let ok = |part: Settings| part.validated().is_ok();
+        let mut out = d.clone();
+        macro_rules! keep {
+            ($($field:ident),*) => {$(
+                if ok(Settings { $field: self.$field.clone(), ..d.clone() }) {
+                    out.$field = self.$field.clone();
+                } else {
+                    tracing::warn!(concat!("settings: `", stringify!($field), "` was not valid; using the default"));
+                }
+            )*};
+        }
+        keep!(
+            default_model,
+            max_turns,
+            notifications,
+            base,
+            accent,
+            accent_2,
+            font,
+            voice,
+            openrouter_models,
+            notes,
+            home_folder,
+            background,
+            router
+        );
+        out.validated().unwrap_or_default()
+    }
+}
+
+/// From a settings object with a value of the wrong type in it (`"max_turns": "lots"`),
+/// the fields that do read. `None` when it isn't a JSON object at all.
+fn keep_readable_fields(text: &str) -> Option<Settings> {
+    let serde_json::Value::Object(fields) = serde_json::from_str(text).ok()? else {
+        return None;
+    };
+    let readable: serde_json::Map<String, serde_json::Value> = fields
+        .into_iter()
+        .filter(|(name, value)| {
+            let one = serde_json::Map::from_iter([(name.clone(), value.clone())]);
+            let reads = serde_json::from_value::<Settings>(one.into()).is_ok();
+            if !reads {
+                tracing::warn!("settings: `{name}` could not be read; using the default");
+            }
+            reads
+        })
+        .collect();
+    serde_json::from_value(readable.into()).ok()
+}
+
 /// A missing or unreadable file means defaults: settings are never a reason not to start.
+/// A file with some bad values keeps the rest ([`Settings::repaired`]).
 pub fn load_from(path: &Path) -> Settings {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
-        .and_then(|settings| settings.validated().ok())
-        .unwrap_or_default()
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Settings::default();
+    };
+    match serde_json::from_str::<Settings>(&text).or_else(|e| keep_readable_fields(&text).ok_or(e))
+    {
+        Ok(settings) => settings.repaired(),
+        Err(_) => {
+            // Not JSON, or a value of the wrong type: kept aside rather than overwritten
+            // by the next save, so a hand edit gone wrong can be put right.
+            crate::atomic::set_aside(path);
+            Settings::default()
+        }
+    }
 }
 
 pub fn load() -> Settings {
@@ -389,6 +463,57 @@ mod tests {
         );
         std::fs::write(dir.path().join("bad.json"), "{ not json").unwrap();
         assert_eq!(load_from(&dir.path().join("bad.json")), Settings::default());
+    }
+
+    /// One bad value costs that value, not the whole file: above all not the home
+    /// folder, which decides which chats the next launch opens.
+    #[test]
+    fn one_bad_value_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        // A font a later version dropped, and a colour edited by hand.
+        std::fs::write(
+            &path,
+            r##"{"home_folder": "/Users/me/Elsewhere", "font": "comic-sans",
+                "accent": "red", "max_turns": 77,
+                "router": {"enabled": true, "use_model": false, "questions_to_side_chat": false}}"##,
+        )
+        .unwrap();
+        let s = load_from(&path);
+        assert_eq!(s.home_folder.as_deref(), Some("/Users/me/Elsewhere"));
+        assert_eq!(s.max_turns, 77);
+        assert!(!s.router.use_model && !s.router.questions_to_side_chat);
+        assert_eq!(s.font, Settings::default().font);
+        assert_eq!(s.accent, None);
+        assert!(s.clone().validated().is_ok());
+
+        // A value of the wrong type: the same.
+        std::fs::write(
+            &path,
+            r#"{"home_folder": "/Users/me/Elsewhere", "max_turns": "lots", "notifications": false}"#,
+        )
+        .unwrap();
+        let s = load_from(&path);
+        assert_eq!(s.home_folder.as_deref(), Some("/Users/me/Elsewhere"));
+        assert_eq!(s.max_turns, Settings::default().max_turns);
+        assert!(!s.notifications);
+    }
+
+    #[test]
+    fn a_file_that_is_not_settings_is_kept_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, "{ half a file").unwrap();
+        assert_eq!(load_from(&path), Settings::default());
+        assert!(!path.exists());
+        let aside = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .find(|n| n.starts_with("settings.json.unreadable-"));
+        assert!(aside.is_some());
+        // An empty file (a write cut short) reads as defaults too.
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(load_from(&path), Settings::default());
     }
 
     #[test]
