@@ -408,6 +408,8 @@ pub(crate) async fn head_key(state: &AppState) -> Result<String, String> {
 pub(crate) enum HeadMessage {
     Send,
     Notify,
+    /// A notice the head agent needn't act on: it waits for the next turn.
+    Quiet,
 }
 
 /// Send the one head agent a line about `from_project`, tagged with the project's name
@@ -439,8 +441,31 @@ pub(crate) async fn message_head(
     match how {
         HeadMessage::Send => orchestrator.send_routed(&text, &[], None).await,
         HeadMessage::Notify => orchestrator.notify(&text).await,
+        HeadMessage::Quiet => {
+            orchestrator
+                .notify_with(&text, harness_core::orchestrator::Urgency::Quiet)
+                .await
+        }
     }
     .map_err(|e| format!("{e:#}"))
+}
+
+/// The head agent's turn ended: hand it what was held for it meanwhile, if any of that
+/// needs a turn.
+pub(crate) async fn flush_head(state: &AppState) {
+    let Ok(key) = head_key(state).await else {
+        return;
+    };
+    let mut projects = state.projects.lock().await;
+    if let Some(Session {
+        head: Head::Live(orchestrator),
+        ..
+    }) = projects.get_mut(&key)
+    {
+        if let Err(err) = orchestrator.flush_held().await {
+            tracing::warn!("could not hand the head agent its held notices: {err:#}");
+        }
+    }
 }
 
 /// The running session's fleet, re-probed.

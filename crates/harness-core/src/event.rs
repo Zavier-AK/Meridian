@@ -347,6 +347,10 @@ pub enum HarnessEvent {
     HeadNotice {
         run_id: String,
         text: String,
+        /// Kept for the head agent's next turn rather than starting one, so the window
+        /// should not show it as thinking.
+        #[serde(default)]
+        held: bool,
     },
 
     /// Emitted from the Claude CLI's `system/api_retry`. `error` carries the category,

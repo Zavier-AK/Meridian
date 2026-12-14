@@ -420,6 +420,43 @@ pub struct Orchestrator {
     /// background after the head agent has started, so its brief can be out of date
     /// from the first message; a changed list rides along with the next one.
     told_projects: Option<Vec<String>>,
+    /// Notices held for the head agent's next turn rather than each starting one.
+    held: Vec<Held>,
+}
+
+/// A notice waiting for the head agent's next turn.
+struct Held {
+    text: String,
+    urgency: Urgency,
+    /// Already in the chat's record.
+    shown: bool,
+}
+
+/// How much a notice needs the head agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Urgency {
+    /// Something to act on (a failure, a declined delegation, a finished plan): a turn of
+    /// its own, or, while a turn is running, right after it, together with any others.
+    Wake,
+    /// Something it should know but needn't act on: a worker's change that is already
+    /// waiting in the person's review queue. It rides along with the next turn, whatever
+    /// starts it, and costs no turn of its own.
+    Quiet,
+}
+
+/// Several held notices as one message.
+pub fn held_text(held: &[String]) -> String {
+    match held {
+        [] => String::new(),
+        [one] => notice_text(one),
+        many => notice_text(&format!(
+            "Since your last turn:\n{}",
+            many.iter()
+                .map(|n| format!("- {n}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )),
+    }
 }
 
 impl Orchestrator {
@@ -530,6 +567,7 @@ impl Orchestrator {
                 resumed_backend_session: resume_session_id.is_some(),
                 recalled: Default::default(),
                 told_projects,
+                held: Vec::new(),
             },
             events,
         ))
@@ -597,6 +635,10 @@ impl Orchestrator {
             message.push_str(&crate::router::hint(route));
         }
         message.push_str(&crate::attachments::note(&images));
+        let held = self.take_held(false).await;
+        if !held.is_empty() {
+            message = format!("{message}\n\n{held}");
+        }
         self.session.send_with_images(&message, &images).await
     }
 
@@ -605,16 +647,77 @@ impl Orchestrator {
     /// rather than a user message, so the chat never shows it as the person's words, and
     /// marked in the text so the head agent doesn't take it as theirs either.
     pub async fn notify(&mut self, text: &str) -> Result<()> {
-        self.harness
-            .record_head_event(HarnessEvent::HeadNotice {
-                run_id: self.session.run_id.clone(),
-                text: text.to_string(),
-            })
-            .await;
+        self.notify_with(text, Urgency::Wake).await
+    }
+
+    /// [`Self::notify`], by how much it needs the head agent. A notice that arrives while
+    /// a turn is running is held and sent when it ends ([`Self::flush_held`]), so three
+    /// workers finishing during one turn cost one more turn, not three.
+    pub async fn notify_with(&mut self, text: &str, urgency: Urgency) -> Result<()> {
+        let now = urgency == Urgency::Wake && !self.harness.head_is_busy();
+        // A quiet one shows in the chat as it arrives; one that will start a turn shows
+        // when it does, so the window's "thinking" matches what the head agent is doing.
+        if urgency == Urgency::Quiet {
+            self.harness.record_held_notice(text).await;
+        }
+        self.held.push(Held {
+            text: text.to_string(),
+            urgency,
+            shown: urgency == Urgency::Quiet,
+        });
+        if now {
+            self.send_held().await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// The head agent's turn has ended: send what was held during it, if any of it needs
+    /// a turn. Quiet notices alone wait for the next one.
+    pub async fn flush_held(&mut self) -> Result<()> {
+        if self.harness.head_is_busy() || !self.held.iter().any(|h| h.urgency == Urgency::Wake) {
+            return Ok(());
+        }
+        self.send_held().await
+    }
+
+    /// Notices waiting for the next turn.
+    pub fn held_count(&self) -> usize {
+        self.held.len()
+    }
+
+    /// The held notices, as one block, emptied. Any not yet in the chat go there now;
+    /// `starts_turn` when no other message announced the turn they start.
+    async fn take_held(&mut self, starts_turn: bool) -> String {
+        let held: Vec<Held> = self.held.drain(..).collect();
+        let unshown: Vec<&str> = held
+            .iter()
+            .filter(|h| !h.shown)
+            .map(|h| h.text.as_str())
+            .collect();
+        if !unshown.is_empty() {
+            self.harness
+                .record_head_event(HarnessEvent::HeadNotice {
+                    run_id: self.session.run_id.clone(),
+                    text: unshown.join("\n"),
+                    held: !starts_turn,
+                })
+                .await;
+        }
+        if starts_turn {
+            self.harness.mark_head_busy();
+        }
+        let texts: Vec<String> = held.into_iter().map(|h| h.text).collect();
+        held_text(&texts)
+    }
+
+    async fn send_held(&mut self) -> Result<()> {
+        if self.held.is_empty() {
+            return Ok(());
+        }
+        let text = self.take_held(true).await;
         let update = self.projects_update().await;
-        self.session
-            .send(&format!("{}{update}", notice_text(text)))
-            .await
+        self.session.send(&format!("{text}{update}")).await
     }
 
     /// A line for the next message when the projects have changed since the head agent
@@ -681,6 +784,19 @@ impl Orchestrator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notices_held_through_a_turn_go_as_one_message() {
+        assert_eq!(held_text(&[]), "");
+        let one = held_text(&["Worker w-1 has finished.".into()]);
+        assert_eq!(one, notice_text("Worker w-1 has finished."));
+        let many = held_text(&[
+            "Worker w-1 has finished.".into(),
+            "Worker w-2 has failed.".into(),
+        ]);
+        assert!(many.starts_with("[Automatic notice from Meridian"));
+        assert!(many.contains("Since your last turn:\n- Worker w-1 has finished.\n- Worker w-2"));
+    }
     use crate::engine::RoleInfo;
 
     #[test]

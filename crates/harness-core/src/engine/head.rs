@@ -530,10 +530,42 @@ impl Harness {
         }
     }
 
+    /// Whether the head agent is in the middle of a turn.
+    pub fn head_is_busy(&self) -> bool {
+        self.head_busy.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A turn is starting that no person's message or recorded notice announced.
+    pub fn mark_head_busy(&self) {
+        self.head_busy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether `run_id` is the head agent's run.
+    pub async fn is_head_run(&self, run_id: &str) -> bool {
+        self.orchestrator_run.read().await.as_deref() == Some(run_id)
+    }
+
+    /// Keep a notice the head agent will read with its next turn, without starting one.
+    pub async fn record_held_notice(&self, text: &str) {
+        let run_id = self
+            .orchestrator_run
+            .read()
+            .await
+            .clone()
+            .unwrap_or_default();
+        self.record(HarnessEvent::HeadNotice {
+            run_id,
+            text: text.to_string(),
+            held: true,
+        })
+        .await;
+    }
+
     pub async fn record_head_event(&self, event: HarnessEvent) {
         if matches!(
             event,
-            HarnessEvent::UserMessage { .. } | HarnessEvent::HeadNotice { .. }
+            HarnessEvent::UserMessage { .. } | HarnessEvent::HeadNotice { held: false, .. }
         ) {
             self.head_busy
                 .store(true, std::sync::atomic::Ordering::SeqCst);
