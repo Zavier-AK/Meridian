@@ -387,6 +387,17 @@ pub enum HarnessEvent {
         run_id: String,
         tokens: u64,
     },
+    /// A head agent turn, past its first, read most of its conversation without the
+    /// cache: every token of it was billed again at full weight. One now and then is the
+    /// cache expiring after a quiet hour; a run of them means something keeps changing
+    /// the prompt's prefix.
+    CacheMiss {
+        run_id: String,
+        /// Tokens the turn read without the cache (written to it, or not cached at all).
+        uncached: u64,
+        /// Tokens it read from the cache.
+        cached: u64,
+    },
     /// An agent wrote to the notes folder: what it learned, for the person to see.
     NoteWritten {
         path: String,
@@ -426,6 +437,7 @@ impl HarnessEvent {
             | Self::Error { run_id, .. }
             | Self::PromptSize { run_id, .. }
             | Self::ContextSize { run_id, .. }
+            | Self::CacheMiss { run_id, .. }
             | Self::SignInProblem { run_id, .. } => run_id,
             Self::WorkerSpawned { worker_id, .. }
             | Self::WorkerStatusChanged { worker_id, .. }
