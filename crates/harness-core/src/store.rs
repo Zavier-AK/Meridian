@@ -343,6 +343,27 @@ impl Store {
         Ok(())
     }
 
+    /// Events of one type recorded in any session on the same project as `session_id`,
+    /// oldest first. How work an earlier run left waiting on the person is found again.
+    pub fn project_events_of(
+        &self,
+        session_id: &str,
+        event_type: &str,
+    ) -> Result<Vec<HarnessEvent>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT events.payload FROM events \
+             JOIN sessions ON sessions.id = events.session_id \
+             WHERE sessions.project_root = (SELECT project_root FROM sessions WHERE id = ?1) \
+               AND CASE WHEN json_valid(events.payload) \
+                   THEN json_extract(events.payload, '$.type') END = ?2 \
+             ORDER BY events.id",
+        )?;
+        let rows = stmt.query_map(params![session_id, event_type], |row| {
+            row.get::<_, String>(0)
+        })?;
+        decode_events(rows)
+    }
+
     /// Everything recorded about one worker, from whichever session ran it, oldest
     /// first. How a worker from an earlier run of the app is put back together.
     pub fn worker_history(&self, worker_id: &str) -> Result<Vec<HarnessEvent>> {

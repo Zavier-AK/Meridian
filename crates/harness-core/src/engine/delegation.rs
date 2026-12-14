@@ -372,11 +372,6 @@ impl Harness {
             }
         };
         self.cancels.write().await.remove(&worker_id);
-        // Announced before `WorkerFinished`, which carries only `is_error`: without this a
-        // stopped worker would be indistinguishable from a failed one.
-        if matches!(&outcome, Ok(o) if o.cancelled) {
-            self.set_status(&worker_id, WorkerStatus::Cancelled).await;
-        }
 
         // A backend that failed to launch is still a finished worker, not a lost one.
         let outcome = match outcome {
@@ -458,7 +453,19 @@ impl Harness {
             branch,
             is_error: outcome.is_error,
         };
+        // The record is final before anything reads it as over: a status of Cancelled set
+        // while the branch was still being committed showed a stopped worker with no
+        // summary, no diff and no error to whatever polled it in between.
         self.upsert(record.clone()).await;
+        // Announced before `WorkerFinished`, which carries only `is_error`: without this a
+        // stopped worker would be indistinguishable from a failed one.
+        if outcome.cancelled {
+            self.record(HarnessEvent::WorkerStatusChanged {
+                worker_id: worker_id.clone(),
+                status: WorkerStatus::Cancelled,
+            })
+            .await;
+        }
 
         self.record(HarnessEvent::WorkerFinished {
             worker_id,
@@ -481,7 +488,6 @@ impl Harness {
     ) -> WorkerRecord {
         self.cancels.write().await.remove(worker_id);
         let outcome = stopped_outcome();
-        self.set_status(worker_id, WorkerStatus::Cancelled).await;
         let record = WorkerRecord {
             id: worker_id.to_string(),
             role: role_name.to_string(),
@@ -493,7 +499,13 @@ impl Harness {
             branch: None,
             is_error: true,
         };
+        // Final before it reads as over, as for a worker stopped mid-run.
         self.upsert(record.clone()).await;
+        self.record(HarnessEvent::WorkerStatusChanged {
+            worker_id: worker_id.to_string(),
+            status: WorkerStatus::Cancelled,
+        })
+        .await;
         self.record(HarnessEvent::WorkerFinished {
             worker_id: worker_id.to_string(),
             summary: outcome.text,

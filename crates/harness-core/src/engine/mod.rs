@@ -179,6 +179,9 @@ impl Harness {
         let worker_slots = Arc::new(tokio::sync::Semaphore::new(
             registry.limits.max_parallel_workers,
         ));
+        // The level the person saved for this project, which the worktree hook also reads:
+        // an engine opened without being told starts where they left it, not at the default.
+        let autonomy = crate::autonomy::load(workspaces.project_root());
         Self {
             worker_slots,
             registry: RwLock::new(registry),
@@ -198,7 +201,7 @@ impl Harness {
             notes: RwLock::new(None),
             verifications: RwLock::new(HashMap::new()),
             verify_slots: Arc::new(tokio::sync::Semaphore::new(1)),
-            autonomy: RwLock::new(Default::default()),
+            autonomy: RwLock::new(autonomy),
             approvals: RwLock::new(HashMap::new()),
             approved: RwLock::new(Default::default()),
             landing: Mutex::new(Default::default()),
