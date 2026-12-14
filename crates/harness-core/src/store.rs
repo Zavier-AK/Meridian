@@ -64,6 +64,22 @@ pub struct Store {
     conn: Connection,
 }
 
+/// Each stored payload as an event, leaving out any this version can't read: one row
+/// written by an older or newer build mustn't cost the whole history.
+fn decode_events(
+    rows: impl Iterator<Item = rusqlite::Result<String>>,
+) -> Result<Vec<HarnessEvent>> {
+    let mut out = Vec::new();
+    for row in rows {
+        let payload = row?;
+        match serde_json::from_str(&payload) {
+            Ok(event) => out.push(event),
+            Err(error) => tracing::debug!("skipping an unreadable stored event: {error}"),
+        }
+    }
+    Ok(out)
+}
+
 /// Token totals for one provider over some window.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct ProviderUsage {
@@ -167,7 +183,7 @@ impl Store {
                  WHERE sessions.project_root = ?1
                    AND runs.role = 'orchestrator'
                    AND runs.backend_session_id IS NOT NULL
-                 ORDER BY runs.started_at DESC
+                 ORDER BY runs.started_at DESC, runs.rowid DESC
                  LIMIT 1",
                 params![project_root],
                 |row| row.get::<_, String>(0),
@@ -282,7 +298,7 @@ impl Store {
             "SELECT events.payload FROM events \
              JOIN sessions ON sessions.id = events.session_id \
              WHERE sessions.project_root = ?1 \
-               AND json_extract(events.payload, '$.type') IN \
+               AND CASE WHEN json_valid(events.payload) THEN json_extract(events.payload, '$.type') END IN \
                    ('conversation_reset', 'user_message', 'head_notice', 'assistant_text', 'tool_call', 'turn_interrupted', 'run_finished', 'error') \
              ORDER BY events.id DESC LIMIT ?2",
         )?;
@@ -290,10 +306,7 @@ impl Store {
             row.get::<_, String>(0)
         })?;
 
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(serde_json::from_str(&row?)?);
-        }
+        let mut out = decode_events(rows)?;
         out.reverse();
         Ok(out)
     }
@@ -307,7 +320,8 @@ impl Store {
                 "SELECT json_extract(events.payload, '$.tokens') FROM events \
                  JOIN sessions ON sessions.id = events.session_id \
                  WHERE sessions.project_root = ?1 \
-                   AND json_extract(events.payload, '$.type') = 'context_size' \
+                   AND CASE WHEN json_valid(events.payload) \
+                       THEN json_extract(events.payload, '$.type') END = 'context_size' \
                  ORDER BY events.id DESC LIMIT 1",
                 params![project_root],
                 |row| row.get::<_, Option<i64>>(0),
@@ -336,14 +350,7 @@ impl Store {
             .conn
             .prepare("SELECT payload FROM events WHERE stream_key = ?1 ORDER BY id")?;
         let rows = stmt.query_map(params![worker_id], |row| row.get::<_, String>(0))?;
-        let mut out = Vec::new();
-        for row in rows {
-            // An event this version no longer knows is skipped, not fatal.
-            if let Ok(event) = serde_json::from_str(&row?) {
-                out.push(event);
-            }
-        }
-        Ok(out)
+        decode_events(rows)
     }
 
     pub fn replay(&self, session_id: &str) -> Result<Vec<HarnessEvent>> {
@@ -351,12 +358,7 @@ impl Store {
             .conn
             .prepare("SELECT payload FROM events WHERE session_id = ?1 ORDER BY id")?;
         let rows = stmt.query_map(params![session_id], |row| row.get::<_, String>(0))?;
-
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(serde_json::from_str(&row?)?);
-        }
-        Ok(out)
+        decode_events(rows)
     }
 }
 
@@ -529,5 +531,90 @@ mod tests {
             store.backend_session_id("worker").unwrap(),
             Some("worker-session".into())
         );
+    }
+
+    #[test]
+    fn one_unreadable_row_does_not_cost_the_chat_history() {
+        let store = store_with_session();
+        let said = HarnessEvent::UserMessage {
+            run_id: "head".into(),
+            text: "hello".into(),
+            attachments: Vec::new(),
+        };
+        store.append_event("s1", &said).unwrap();
+        // A row from another build: a type this one knows, with a shape it doesn't.
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (session_id, stream_key, at, payload)
+                 VALUES ('s1', 'head', 0, '{\"type\":\"user_message\",\"text\":42}')",
+                [],
+            )
+            .unwrap();
+        store
+            .conn
+            .execute(
+                "INSERT INTO events (session_id, stream_key, at, payload)
+                 VALUES ('s1', 'head', 0, 'not json at all')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            store.project_history("/tmp/project", 10).unwrap(),
+            vec![said.clone()]
+        );
+        assert_eq!(store.replay("s1").unwrap(), vec![said]);
+        // A cut-off payload is not valid JSON at all, which SQLite's json functions
+        // would otherwise raise as an error for the whole query.
+        assert_eq!(store.latest_head_context("/tmp/project").unwrap(), None);
+    }
+
+    #[test]
+    fn the_latest_head_session_wins_a_tie_on_the_clock() {
+        let store = store_with_session();
+        for (run, backend) in [("head-1", "older"), ("head-2", "newer")] {
+            store
+                .create_run(run, "s1", "orchestrator", "claude", None, "readonly")
+                .unwrap();
+            store.set_backend_session_id(run, backend).unwrap();
+        }
+        // Started within the same second, as a quick restart does.
+        store
+            .conn
+            .execute("UPDATE runs SET started_at = 1000", [])
+            .unwrap();
+        assert_eq!(
+            store
+                .latest_orchestrator_backend_session("/tmp/project")
+                .unwrap(),
+            Some("newer".into())
+        );
+    }
+
+    #[test]
+    fn a_second_connection_waits_for_the_first_ones_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("harness.db");
+        let first = Store::open(&db).unwrap();
+        first.create_session("s1", None, "/p").unwrap();
+        let second = Store::open(&db).unwrap();
+
+        first.conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        first
+            .conn
+            .execute(
+                "INSERT INTO sessions (id, project_root, created_at) VALUES ('s2', '/p', 0)",
+                [],
+            )
+            .unwrap();
+        let writer = std::thread::spawn(move || {
+            // Holds the write lock a moment, then lets go.
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            first.conn.execute_batch("COMMIT").unwrap();
+        });
+        // The app and the CLI can share one file. rusqlite's default busy timeout is
+        // what makes this wait rather than fail at once with "database is locked".
+        second.create_session("s3", None, "/p").unwrap();
+        writer.join().unwrap();
     }
 }
