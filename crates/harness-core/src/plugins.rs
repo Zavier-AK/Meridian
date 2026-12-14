@@ -267,19 +267,26 @@ impl Plugins {
         let staging = self
             .installed_dir
             .join(format!(".installing-{}", uuid::Uuid::new_v4().simple()));
-        for relative in &files {
-            let to = staging.join(relative);
-            if let Some(parent) = to.parent() {
-                std::fs::create_dir_all(parent)?;
+        let copied = (|| -> Result<()> {
+            for relative in &files {
+                let to = staging.join(relative);
+                if let Some(parent) = to.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(source.join(relative), &to)
+                    .with_context(|| format!("copying {}", relative.display()))?;
             }
-            std::fs::copy(source.join(relative), &to)
-                .with_context(|| format!("copying {}", relative.display()))?;
+            if target.exists() {
+                std::fs::remove_dir_all(&target)?;
+            }
+            std::fs::rename(&staging, &target)?;
+            Ok(())
+        })();
+        if copied.is_err() {
+            // A half-copied folder would otherwise sit among the installed plugins.
+            let _ = std::fs::remove_dir_all(&staging);
         }
-        if target.exists() {
-            std::fs::remove_dir_all(&target)?;
-        }
-        std::fs::rename(&staging, &target)?;
-        Ok(manifest.name)
+        copied.map(|()| manifest.name)
     }
 
     /// Clone a git repository and install the plugin at its root, or every plugin one
@@ -554,7 +561,13 @@ fn skill_names(dir: &Path) -> Vec<String> {
 /// Every file in the plugin, relative to it, sorted. Symlinks aren't followed: a plugin
 /// that links to `~/.ssh` would otherwise be installed with it.
 pub fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    Ok(walk(dir)?.0)
+}
+
+/// The plugin's files and, apart, its symlinks, each relative to it and sorted.
+fn walk(dir: &Path) -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
     let mut out = Vec::new();
+    let mut links = Vec::new();
     let mut total = 0u64;
     let mut stack = vec![PathBuf::new()];
     while let Some(relative) = stack.pop() {
@@ -571,6 +584,8 @@ pub fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
             } else if kind.is_file() {
                 total += entry.metadata()?.len();
                 out.push(path);
+            } else if kind.is_symlink() {
+                links.push(path);
             }
             if out.len() > MAX_FILES || total > MAX_BYTES {
                 bail!(
@@ -581,13 +596,27 @@ pub fn list_files(dir: &Path) -> Result<Vec<PathBuf>> {
         }
     }
     out.sort();
-    Ok(out)
+    links.sort();
+    Ok((out, links))
 }
 
 /// SHA-256 over every file's path and contents: what an approval is of.
 fn digest(dir: &Path) -> Result<String> {
     let mut hasher = Sha256::new();
-    for relative in list_files(dir)? {
+    let (files, links) = walk(dir)?;
+    // A link isn't installed or read, but it is there when a command runs: where it
+    // points is part of what was approved.
+    for relative in &links {
+        let path = relative.to_string_lossy().replace('\\', "/");
+        let target = std::fs::read_link(dir.join(relative))?;
+        let target = target.to_string_lossy();
+        hasher.update(b"link");
+        hasher.update((path.len() as u64).to_le_bytes());
+        hasher.update(path.as_bytes());
+        hasher.update((target.len() as u64).to_le_bytes());
+        hasher.update(target.as_bytes());
+    }
+    for relative in files {
         let path = relative.to_string_lossy().replace('\\', "/");
         let bytes = std::fs::read(dir.join(&relative))?;
         hasher.update((path.len() as u64).to_le_bytes());
@@ -1103,5 +1132,51 @@ args = ["eslint-mcp"]
         let files = list_files(&dir).unwrap();
         assert!(files.iter().all(|f| !f.starts_with("etc-link")));
         plugins.install_from_dir(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn repointing_a_symlink_in_an_approved_plugin_turns_it_off() {
+        let (project, _app, plugins) = project_with_plugin();
+        let dir = project.path().join(PROJECT_DIR).join("lint-guard");
+        let root = Some(project.path());
+        write(project.path(), "scripts/safe.sh", "echo safe");
+        write(project.path(), "scripts/other.sh", "echo other");
+        std::os::unix::fs::symlink("../../../scripts/safe.sh", dir.join("helper.sh")).unwrap();
+        plugins
+            .set_enabled(root, "project:lint-guard", true)
+            .unwrap();
+        assert_eq!(
+            plugins.find(root, "project:lint-guard").unwrap().state,
+            PluginState::On
+        );
+
+        std::fs::remove_file(dir.join("helper.sh")).unwrap();
+        std::os::unix::fs::symlink("../../../scripts/other.sh", dir.join("helper.sh")).unwrap();
+        assert_eq!(
+            plugins.find(root, "project:lint-guard").unwrap().state,
+            PluginState::Changed
+        );
+        // Still never copied on install.
+        assert!(!list_files(&dir)
+            .unwrap()
+            .iter()
+            .any(|p| p.ends_with("helper.sh")));
+    }
+
+    #[test]
+    fn a_failed_install_leaves_no_half_copied_folder() {
+        let (project, app, plugins) = project_with_plugin();
+        let source = project.path().join(PROJECT_DIR).join("lint-guard");
+        // Something that isn't a plugin folder is in the way, so the last step fails
+        // after every file was copied.
+        write(app.path(), "meridian-plugins/lint-guard", "not a folder");
+        assert!(plugins.install_from_dir(&source).is_err());
+        let left: Vec<_> = std::fs::read_dir(app.path().join("meridian-plugins"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("lint-guard")]);
     }
 }

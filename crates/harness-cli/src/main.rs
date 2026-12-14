@@ -217,7 +217,8 @@ enum Command {
 
     /// Token totals for the rolling window that governs a subscription.
     Usage {
-        #[arg(long, default_value = "5")]
+        /// The window, in hours: from one hour to a year.
+        #[arg(long, default_value = "5", value_parser = clap::value_parser!(i64).range(1..=24 * 366))]
         hours: i64,
     },
 }
@@ -986,6 +987,13 @@ async fn main() -> Result<()> {
         return voice(words.as_deref(), *eval, *laya, *threshold, sidecar.clone()).await;
     }
 
+    // Refused before a harness (and a session in the database) is made for nothing.
+    if let Command::Night { tasks, metric, .. } = &cli.command {
+        if tasks.is_empty() && metric.is_none() {
+            anyhow::bail!("give tasks (--task …) or a score command (--metric …)");
+        }
+    }
+
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let harness = build_harness(&cli, tx).await?;
 
@@ -1110,6 +1118,18 @@ async fn main() -> Result<()> {
             use base64::Engine as _;
             let mut attached = Vec::new();
             for path in images {
+                // Checked before reading, so a wrong path to a huge file fails at once
+                // rather than after loading it all.
+                let size = std::fs::metadata(path)
+                    .with_context(|| format!("reading {}", path.display()))?
+                    .len();
+                if size > harness_core::attachments::MAX_BYTES as u64 {
+                    anyhow::bail!(
+                        "{} is {:.1} MB; an attached image is at most 5 MB",
+                        path.display(),
+                        size as f64 / 1_048_576.0
+                    );
+                }
                 let bytes =
                     std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
                 attached.push(harness_core::attachments::ImageInput {
@@ -1222,9 +1242,6 @@ async fn main() -> Result<()> {
         } => {
             use harness_core::night::{Direction, NightConfig, NightMode, NightStatus};
             let renderer = spawn_renderer(rx, Arc::downgrade(&harness), None, false);
-            if tasks.is_empty() && metric.is_none() {
-                anyhow::bail!("give tasks (--task …) or a score command (--metric …)");
-            }
             harness
                 .start_night(NightConfig {
                     mode: if tasks.is_empty() {
