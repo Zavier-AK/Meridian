@@ -6,6 +6,7 @@ import { compactTokens } from "./types";
 import { MeridianMark } from "./Brand";
 import { MAX_IMAGES, imageFiles, prepareImage, type ChatImage } from "./images";
 import AgentShot from "./AgentShot";
+import { isComposing } from "./keys";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -392,8 +393,9 @@ export default function HeadChat({
             }
           }}
           onKeyDown={(e) => {
-            // Enter sends; Shift+Enter is a newline; Escape stops a running turn.
-            if (e.key === "Enter" && !e.shiftKey) {
+            // Enter sends; Shift+Enter is a newline; Escape stops a running turn. An Enter
+            // that confirms a word in an input method (Japanese, Chinese, Korean) is not a send.
+            if (e.key === "Enter" && !e.shiftKey && !isComposing(e.nativeEvent)) {
               e.preventDefault();
               submit();
             } else if (e.key === "Escape" && busy) {

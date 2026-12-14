@@ -1,6 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe, useTauriEvent } from "./tauriEvents";
+import {
+  reduceChat,
+  reduceWorkers,
+  landsByItself,
+  toFlow,
+  historyToChat,
+  firstLine,
+  PROJECT_CHAT_EVENTS,
+  CHANGES_CODE,
+  EARLIER,
+  NEW_CONVERSATION,
+} from "./harnessReducers";
 import { open as pickFolder } from "@tauri-apps/plugin-dialog";
 import ProjectPage from "./ProjectPage";
 import HeadChat from "./HeadChat";
@@ -58,9 +70,6 @@ import type {
   SessionInfo,
   UsageRow,
   Worker,
-  WorkerActivity,
-  Verification,
-  VerificationReport,
   WatchFinding,
   WatchStatus,
 } from "./types";
@@ -235,12 +244,9 @@ export default function App() {
     if (!still) setActivePane("inbox");
   }, [activePane, pluginTab, plugins]);
 
-  useEffect(() => {
-    const off = listen<string>("harness://changed", ({ payload }) => {
-      if (payload === "plugins") setPluginsKey((key) => key + 1);
-    });
-    return () => void off.then((stop) => stop());
-  }, []);
+  useTauriEvent<string>("harness://changed", (payload) => {
+    if (payload === "plugins") setPluginsKey((key) => key + 1);
+  });
 
   // Every project's plans, what its watchers found, and its workers, read as projects
   // open: the inbox gathers what waits on the person from all of them, not only the one
@@ -309,7 +315,7 @@ export default function App() {
       .then((status) => setVoiceOn(status.settings.enabled))
       .catch(() => setVoiceOn(false));
     const offs = [
-      listen<{ id: number; action: import("./types").VoiceAction }>("voice://run", async ({ payload }) => {
+      subscribe<{ id: number; action: import("./types").VoiceAction }>("voice://run", async ({ payload }) => {
         // Carried out through the same handlers as the buttons; the shell hears how it went.
         let message: string | null = null;
         let error: string | null = null;
@@ -322,7 +328,7 @@ export default function App() {
         void invoke("voice_ran", { id: payload.id, message, error }).catch(() => {});
       }),
       // Voice changed something outside this window's own controls.
-      listen<string>("harness://changed", ({ payload }) => {
+      subscribe<string>("harness://changed", ({ payload }) => {
         if (payload === "roles") {
           void invoke<SessionInfo["roles"]>("session_roles")
             .then((roles) => setSession((current) => (current ? { ...current, roles } : current)))
@@ -334,8 +340,8 @@ export default function App() {
             .catch(() => {});
         }
       }),
-      listen<{ phase: VoicePhase }>("voice://state", ({ payload }) => setVoicePhase(payload.phase)),
-      listen<Heard>("voice://heard", ({ payload }) => {
+      subscribe<{ phase: VoicePhase }>("voice://state", ({ payload }) => setVoicePhase(payload.phase)),
+      subscribe<Heard>("voice://heard", ({ payload }) => {
         const { interpretation, done, error, pending } = payload;
         const outcome = interpretation.outcome;
         // Words for the head agent are never sent unseen: they go in the chat box.
@@ -354,9 +360,7 @@ export default function App() {
         setChat((prev) => [...prev, { kind: "notice", tone: error ? "error" : "info", text: `${said} → ${result}` }]);
       }),
     ];
-    return () => {
-      offs.forEach((off) => void off.then((f) => f()));
-    };
+    return () => offs.forEach((off) => off());
   }, []);
 
   async function startNight(config: NightConfig) {
@@ -472,12 +476,9 @@ export default function App() {
   }, []);
 
   // The head agent added or made a project from the chat: it joins the sidebar.
-  useEffect(() => {
-    const off = listen<string>("harness://changed", ({ payload }) => {
-      if (payload === "projects") void refreshProjects();
-    });
-    return () => void off.then((stop) => stop());
-  }, [refreshProjects]);
+  useTauriEvent<string>("harness://changed", (payload) => {
+    if (payload === "projects") void refreshProjects();
+  });
 
   /** Open (creating if need be) the home folder, the chat the app lands in. */
   const openHome = useCallback(async () => {
@@ -630,159 +631,159 @@ export default function App() {
     };
   }, [homeRoot]);
 
+  // Every project's events, heard once for the life of the window. The handler reads the
+  // latest state on each event, so switching projects neither drops events while it
+  // re-subscribes nor leaves a decision (like whether a change lands by itself) to the
+  // autonomy level of an earlier render.
+  useTauriEvent<ProjectHarnessEvent>("harness://event", (payload) => {
+    if (!session) return;
+    // Any project's head reports its MCP servers as it starts; kept per project so the
+    // Tools view shows the truth for whichever is in front.
+    const fromHead = payload.project === homeRoot;
+    if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-") && fromHead) {
+      setHeadModel(payload.model);
+      setHeadPrompt(null);
+    }
+    if (payload.type === "prompt_size" && payload.run_id.startsWith("orchestrator-") && fromHead) {
+      setHeadPrompt(payload.tokens);
+    }
+    if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-")) {
+      const failed = payload.mcp_failed ?? [];
+      setMcpStatus((prev) => ({
+        ...prev,
+        [payload.project]: {
+          connected: payload.mcp_servers.filter((name) => !failed.includes(name)),
+          failed,
+        },
+      }));
+    }
+
+    // Every project emits on this one channel, each event tagged with its project. The
+    // head agent's own events come from home and make the chat. A project's workers go
+    // into the one worker table and Flow, tagged, and what it lands shows in the chat
+    // too, since the head agent sent them; the project in view decides what is shown.
+    const inView = payload.project === session.project_root;
+    if (!fromHead) void refreshProjects();
+    if ("worker_id" in payload && typeof payload.worker_id === "string" && !workerProject.current[payload.worker_id]) {
+      workerProject.current[payload.worker_id] = payload.project;
+    }
+
+    if (payload.type === "subagent_started") {
+      subagentRoles.current[payload.tool_use_id] = payload.subagent_type;
+    }
+    if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
+      setChat((prev) => reduceChat(prev, payload, headRun));
+    }
+    const flow = toFlow(payload, headRun.current, workersRef.current);
+    if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
+    if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
+    setWorkers((prev) => reduceWorkers(prev, payload));
+
+    if (payload.type === "api_retry") {
+      setRateLimited(payload.error === "rate_limit");
+    }
+    if (payload.type === "turn_interrupted") setBusy(false);
+    // Meridian told the head agent something (a worker finished): that starts a turn.
+    if (payload.type === "head_notice" && payload.run_id === headRun.current) setBusy(true);
+    // Its process died mid-turn: nothing more is coming for that turn.
+    if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
+    if (payload.type === "plan_updated") {
+      const incoming = payload.plan;
+      setPlanBy((prev) => {
+        const current = prev[payload.project] ?? null;
+        // A discarded plan leaves the board only if it is the one on it.
+        const next = incoming.status === "discarded" ? (current?.id === incoming.id ? null : current) : incoming;
+        return { ...prev, [payload.project]: next };
+      });
+      if (incoming.status === "draft") {
+        // A plan for the project in view opens; one elsewhere waits in the inbox.
+        if (inView) setActivePane("plan");
+        void notifyIfAway("The head agent proposed a plan", incoming.title);
+      }
+    }
+    if (payload.type === "watch_updated") {
+      const incoming = payload.finding;
+      setFindingsBy((prev) => ({
+        ...prev,
+        [payload.project]: [incoming, ...(prev[payload.project] ?? []).filter((f) => f.id !== incoming.id)],
+      }));
+      if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
+    }
+    if (payload.type === "night_updated") {
+      const incoming = payload.report;
+      if (inView) setNight(incoming);
+      if (incoming.status !== "running" && !incoming.proposed_as) {
+        const kept = incoming.experiments.filter((e) => e.kept).length;
+        void notifyIfAway(
+          "The night shift is over",
+          kept > 0 ? `${kept} improvement(s) kept — review them on the Night tab.` : "Nothing was kept.",
+        );
+      }
+    }
+    if (payload.type === "sign_in_problem") {
+      setSignIn({ problem: payload.message });
+      void notifyIfAway("Claude's sign-in failed", "Open Meridian to reconnect or sign in again.");
+    }
+    if (payload.type === "permission_request" && payload.run_id === headRun.current) {
+      void notifyIfAway("The head agent is asking to do something", payload.description);
+    }
+    if (payload.type === "run_finished") {
+      if (payload.run_id === headRun.current) {
+        setBusy(false);
+        // It may have just made the first commit itself.
+        void checkCommits();
+      }
+      setRateLimited(false);
+      void refreshUsage();
+    }
+    if (payload.type === "worker_finished") {
+      void refreshUsage();
+      void refreshProjects();
+      void notifyIfAway(
+        payload.is_error ? "A worker stopped without finishing" : "A worker finished",
+        firstLine(payload.summary),
+      );
+    }
+    // Ready to review once it has been checked, not merely proposed — so the
+    // notification can say how worried to be.
+    if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
+      const { report } = payload;
+      void notifyIfAway(
+        report.verified
+          ? `A change is ready to review — ${report.risk} risk`
+          : "A change is ready to review — unverified",
+        report.reasons[0] ?? "Checks passed.",
+      );
+    }
+    if (payload.type === "merge_landed" && payload.automatic) {
+      void notifyIfAway(
+        "A change landed by itself",
+        `${payload.risk ?? "verified"} risk — open the app to undo it if you disagree.`,
+      );
+    }
+    if (payload.type === "merge_not_landed") {
+      void notifyIfAway("A change could not land by itself", payload.reason);
+    }
+    if (payload.type === "delegation_requested") {
+      void notifyIfAway("The head agent wants to delegate", `${payload.role}: ${firstLine(payload.task)}`);
+    }
+    if (
+      payload.type === "worker_spawned" ||
+      payload.type === "merge_requested" ||
+      payload.type === "merge_landed" ||
+      payload.type === "delegation_requested"
+    ) {
+      void refreshProjects();
+    }
+  });
+
   useEffect(() => {
     if (!session) return;
-
-    const unlisten = listen<ProjectHarnessEvent>("harness://event", ({ payload }) => {
-      // Any project's head reports its MCP servers as it starts; kept per project so the
-      // Tools view shows the truth for whichever is in front.
-      const fromHead = payload.project === homeRoot;
-      if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-") && fromHead) {
-        setHeadModel(payload.model);
-        setHeadPrompt(null);
-      }
-      if (payload.type === "prompt_size" && payload.run_id.startsWith("orchestrator-") && fromHead) {
-        setHeadPrompt(payload.tokens);
-      }
-      if (payload.type === "session_started" && payload.run_id.startsWith("orchestrator-")) {
-        const failed = payload.mcp_failed ?? [];
-        setMcpStatus((prev) => ({
-          ...prev,
-          [payload.project]: {
-            connected: payload.mcp_servers.filter((name) => !failed.includes(name)),
-            failed,
-          },
-        }));
-      }
-
-      // Every project emits on this one channel, each event tagged with its project. The
-      // head agent's own events come from home and make the chat. A project's workers go
-      // into the one worker table and Flow, tagged, and what it lands shows in the chat
-      // too, since the head agent sent them; the project in view decides what is shown.
-      const inView = payload.project === session.project_root;
-      if (!fromHead) void refreshProjects();
-      if ("worker_id" in payload && typeof payload.worker_id === "string" && !workerProject.current[payload.worker_id]) {
-        workerProject.current[payload.worker_id] = payload.project;
-      }
-
-      if (payload.type === "subagent_started") {
-        subagentRoles.current[payload.tool_use_id] = payload.subagent_type;
-      }
-      if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
-        setChat((prev) => reduceChat(prev, payload, headRun));
-      }
-      const flow = toFlow(payload, headRun.current, workersRef.current);
-      if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
-      if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
-      setWorkers((prev) => reduceWorkers(prev, payload));
-
-      if (payload.type === "api_retry") {
-        setRateLimited(payload.error === "rate_limit");
-      }
-      if (payload.type === "turn_interrupted") setBusy(false);
-      // Meridian told the head agent something (a worker finished): that starts a turn.
-      if (payload.type === "head_notice" && payload.run_id === headRun.current) setBusy(true);
-      // Its process died mid-turn: nothing more is coming for that turn.
-      if (payload.type === "head_exited" && payload.run_id === headRun.current) setBusy(false);
-      if (payload.type === "plan_updated") {
-        const incoming = payload.plan;
-        setPlanBy((prev) => {
-          const current = prev[payload.project] ?? null;
-          // A discarded plan leaves the board only if it is the one on it.
-          const next = incoming.status === "discarded" ? (current?.id === incoming.id ? null : current) : incoming;
-          return { ...prev, [payload.project]: next };
-        });
-        if (incoming.status === "draft") {
-          // A plan for the project in view opens; one elsewhere waits in the inbox.
-          if (inView) setActivePane("plan");
-          void notifyIfAway("The head agent proposed a plan", incoming.title);
-        }
-      }
-      if (payload.type === "watch_updated") {
-        const incoming = payload.finding;
-        setFindingsBy((prev) => ({
-          ...prev,
-          [payload.project]: [incoming, ...(prev[payload.project] ?? []).filter((f) => f.id !== incoming.id)],
-        }));
-        if (incoming.state.state === "waiting") void notifyIfAway("A watcher found something", incoming.title);
-      }
-      if (payload.type === "night_updated") {
-        const incoming = payload.report;
-        if (inView) setNight(incoming);
-        if (incoming.status !== "running" && !incoming.proposed_as) {
-          const kept = incoming.experiments.filter((e) => e.kept).length;
-          void notifyIfAway(
-            "The night shift is over",
-            kept > 0 ? `${kept} improvement(s) kept — review them on the Night tab.` : "Nothing was kept.",
-          );
-        }
-      }
-      if (payload.type === "sign_in_problem") {
-        setSignIn({ problem: payload.message });
-        void notifyIfAway("Claude's sign-in failed", "Open Meridian to reconnect or sign in again.");
-      }
-      if (payload.type === "permission_request" && payload.run_id === headRun.current) {
-        void notifyIfAway("The head agent is asking to do something", payload.description);
-      }
-      if (payload.type === "run_finished") {
-        if (payload.run_id === headRun.current) {
-          setBusy(false);
-          // It may have just made the first commit itself.
-          void checkCommits();
-        }
-        setRateLimited(false);
-        void refreshUsage();
-      }
-      if (payload.type === "worker_finished") {
-        void refreshUsage();
-        void refreshProjects();
-        void notifyIfAway(
-          payload.is_error ? "A worker stopped without finishing" : "A worker finished",
-          firstLine(payload.summary),
-        );
-      }
-      // Ready to review once it has been checked, not merely proposed — so the
-      // notification can say how worried to be.
-      if (payload.type === "verification_finished" && !landsByItself(autonomy, payload.report)) {
-        const { report } = payload;
-        void notifyIfAway(
-          report.verified
-            ? `A change is ready to review — ${report.risk} risk`
-            : "A change is ready to review — unverified",
-          report.reasons[0] ?? "Checks passed.",
-        );
-      }
-      if (payload.type === "merge_landed" && payload.automatic) {
-        void notifyIfAway(
-          "A change landed by itself",
-          `${payload.risk ?? "verified"} risk — open the app to undo it if you disagree.`,
-        );
-      }
-      if (payload.type === "merge_not_landed") {
-        void notifyIfAway("A change could not land by itself", payload.reason);
-      }
-      if (payload.type === "delegation_requested") {
-        void notifyIfAway("The head agent wants to delegate", `${payload.role}: ${firstLine(payload.task)}`);
-      }
-      if (
-        payload.type === "worker_spawned" ||
-        payload.type === "merge_requested" ||
-        payload.type === "merge_landed" ||
-        payload.type === "delegation_requested"
-      ) {
-        void refreshProjects();
-      }
-    });
-
     // The five-hour window may already have burn in it from an earlier session in this
     // project, so show it on open rather than only after the first run finishes.
     void refreshUsage();
     void refreshProjects();
-
-    return () => {
-      void unlisten.then((off) => off());
-    };
-  }, [session, homeRoot, refreshUsage, refreshProjects]);
+  }, [session, refreshUsage, refreshProjects]);
 
   /** `shown` is how it reads in the chat, when that differs — a 🎙 for what was said. */
   async function send(text: string, shown: string = text, images: ChatImage[] = []) {
@@ -878,6 +879,10 @@ export default function App() {
     const overlayOpen = Boolean(selectedWorker) || limitsOpen;
 
     function onKey(event: KeyboardEvent) {
+      // Already handled where it happened: the composer stopping a turn itself, or a
+      // card or panel closing on Escape. Doing it again here stopped the turn twice, or
+      // stopped it when the person only meant to close something.
+      if (event.defaultPrevented) return;
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.shiftKey && event.key.toLowerCase() === "a") {
         event.preventDefault();
@@ -1042,7 +1047,8 @@ export default function App() {
     }
   }
 
-  async function resolveMerge(workerId: string, approve: boolean) {
+  /** `rethrow` lets a batch (Merge all) stop at the first merge that fails. */
+  async function resolveMerge(workerId: string, approve: boolean, rethrow = false) {
     try {
       await invoke(approve ? "approve_merge" : "reject_merge", { workerId, project: projectOf(workerId) });
       // A merge announces itself (with Undo) through its `merge_landed` event.
@@ -1057,6 +1063,7 @@ export default function App() {
       setSelectedWorker(null);
     } catch (err) {
       setChat((prev) => [...prev, { kind: "notice", tone: "error", text: String(err) }]);
+      if (rethrow) throw err;
     }
   }
 
@@ -1264,7 +1271,7 @@ export default function App() {
               primary: true,
               run: () => void watchAct("watch_start", finding.id, root),
             },
-            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }) }] : []),
+            ...(finding.url ? [{ label: "Open on GitHub", run: () => void invoke("open_link", { url: finding.url }).catch(() => {}) }] : []),
             { label: "Dismiss", run: () => void watchAct("watch_dismiss", finding.id, root) },
           ],
         };
@@ -1391,7 +1398,7 @@ export default function App() {
       kind: "review",
       category: "build",
       rank,
-      safeMerge: safe ? () => resolveMerge(worker.id, true) : undefined,
+      safeMerge: safe ? () => resolveMerge(worker.id, true, true) : undefined,
       title: `${worker.role}: ${firstLine(worker.task ?? worker.summary ?? "a change")}`,
       sub: [report ? `${report.verified ? report.risk : "unverified"} risk` : checking ? "checking" : null, size, worker.status === "failed" ? "failed" : null]
         .filter(Boolean)
@@ -1963,664 +1970,4 @@ export default function App() {
       )}
     </div>
   );
-}
-
-/**
- * One notice per distinct cause, naming the roles it blocks.
- *
- * Several roles usually share a backend, so listing a reason per role repeats the same
- * remedy and hides how few things actually need fixing.
- */
-function reduceChat(
-  prev: ChatItem[],
-  event: HarnessEvent,
-  headRun: React.MutableRefObject<string | null>,
-): ChatItem[] {
-  switch (event.type) {
-    case "merge_landed":
-      return [
-        ...prev,
-        {
-          kind: "landed",
-          workerId: event.worker_id,
-          text: event.automatic
-            ? `Landed ${event.worker_id} automatically${event.risk ? ` — ${event.risk} risk` : ""}.`
-            : `Merged ${event.worker_id} into your branch.`,
-          undone: false,
-        },
-      ];
-
-    case "merge_reverted":
-      return prev.map((item) =>
-        item.kind === "landed" && item.workerId === event.worker_id ? { ...item, undone: true } : item,
-      );
-
-    case "plan_updated": {
-      // One line per plan, when it first appears: waiting for the person (the dial is on
-      // Ask), or already running. Later updates are the Plan tab's business.
-      const plan = event.plan;
-      if (plan.status !== "draft" && plan.status !== "running") return prev;
-      if (prev.some((item) => item.kind === "notice" && item.planId === plan.id)) return prev;
-      const steps = `${plan.steps.length} step${plan.steps.length === 1 ? "" : "s"}`;
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "info",
-          planId: plan.id,
-          text:
-            plan.status === "draft"
-              ? `Proposed a plan — "${plan.title}", ${steps}. Run it from the Plan tab.`
-              : `Started a plan — "${plan.title}", ${steps}. Follow it on the Plan tab.`,
-        },
-      ];
-    }
-
-    case "head_notice":
-      if (event.run_id !== headRun.current) return prev;
-      return [...prev, { kind: "notice", tone: "info", text: noticeLine(event.text) }];
-
-    case "note_written":
-      return [...prev, { kind: "note", path: event.path, created: event.created }];
-
-    case "night_updated": {
-      // Only the ending is chat-worthy; the tab carries the progress.
-      const report = event.report;
-      if (report.status === "running" || report.proposed_as) return prev;
-      const kept = report.experiments.filter((e) => e.kept).length;
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: kept > 0 ? "info" : "warn",
-          text: `Night shift ${report.status === "stopped" ? "stopped" : "finished"} (${report.ended_because ?? "done"}): ${kept} of ${report.experiments.length} experiment(s) kept. The report is on the Night tab.`,
-        },
-      ];
-    }
-
-    case "plan_finished":
-      return [...prev, { kind: "notice", tone: "info", text: `Plan "${event.title}" finished.` }];
-
-    case "merge_not_landed":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "warn",
-          text: `${event.worker_id} would have landed by itself but could not: ${event.reason}. It is waiting for you.`,
-        },
-      ];
-
-    case "session_started":
-      // The first session to appear is the head agent; workers come later.
-      if (headRun.current === null) headRun.current = event.run_id;
-      return prev;
-
-    case "assistant_text": {
-      if (event.run_id !== headRun.current) return prev;
-
-      // Deltas append to the open assistant bubble; a settled block replaces it only if
-      // nothing was streamed, so text is never shown twice.
-      const last = prev[prev.length - 1];
-      if (last?.kind === "assistant") {
-        if (!event.partial) return prev;
-        return [...prev.slice(0, -1), { kind: "assistant", text: last.text + event.text }];
-      }
-      return [...prev, { kind: "assistant", text: event.text }];
-    }
-
-    case "tool_call":
-      if (event.run_id !== headRun.current) return prev;
-      return [...prev, { kind: "tool", name: event.name, toolUseId: event.tool_use_id }];
-
-    case "tool_image":
-      return addShot(prev, event.run_id, event.path);
-
-    case "tool_result": {
-      // A delegation's result names the worker it started; linking the chip to it is what
-      // makes "Delegating to a worker" clickable instead of a dead label.
-      if (event.run_id !== headRun.current) return prev;
-      const workerId = event.content.match(/w-[0-9a-f]{32}/)?.[0];
-      if (!workerId) return prev;
-      return prev.map((item) =>
-        item.kind === "tool" && item.toolUseId === event.tool_use_id
-          ? { ...item, workerId }
-          : item,
-      );
-    }
-
-    case "permission_request":
-      if (event.run_id !== headRun.current) return prev;
-      return [
-        ...prev,
-        {
-          kind: "permission",
-          requestId: event.request_id,
-          tool: event.tool,
-          description: event.description,
-          detail: permissionDetail(event.input, event.description),
-          rules: event.rules,
-          state: "waiting",
-        },
-      ];
-
-    case "permission_resolved":
-      return prev.map((item) =>
-        item.kind === "permission" && item.requestId === event.request_id
-          ? { ...item, state: event.allowed ? "allowed" : "denied" }
-          : item,
-      );
-
-    case "head_exited":
-      // Only a head agent that's gone can't still be asking. The end of a turn is not
-      // enough: a builder it started in the background keeps working, and asks, after
-      // the head agent's own turn is over.
-      if (event.run_id !== headRun.current) return prev;
-      return prev.map((item) =>
-        item.kind === "permission" && (item.state === "waiting" || item.state === "sending")
-          ? { ...item, state: "lapsed" }
-          : item,
-      );
-
-    case "turn_interrupted":
-      if (event.run_id !== headRun.current) return prev;
-      return [
-        ...prev,
-        { kind: "notice", tone: "info", text: "Stopped. Send a message to carry on from here." },
-      ];
-
-    case "merge_requested":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "warn",
-          text: `${event.worker_id} proposes ${event.diff.files_changed} file(s) on ${event.branch}. Review before it lands.`,
-        },
-      ];
-
-    case "worker_revising":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "info",
-          text: `Sent ${event.worker_id} back for another pass (revision ${event.revision}). Its merge will be proposed again when it's done.`,
-        },
-      ];
-
-    case "pull_request_opened":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "info",
-          text: event.number
-            ? `Opened pull request #${event.number} for ${event.worker_id} (${event.remote_branch}).`
-            : `Pushed ${event.worker_id} as ${event.remote_branch}.`,
-        },
-      ];
-
-    case "api_retry":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "warn",
-          text: `${event.error} — retrying (${event.attempt}/${event.max_retries}).`,
-        },
-      ];
-
-    case "error":
-      return [...prev, { kind: "notice", tone: "error", text: event.message }];
-
-    case "sign_in_problem":
-      return [
-        ...prev,
-        {
-          kind: "notice",
-          tone: "error",
-          text: "Claude's sign-in failed. The sign-in panel can reconnect the head agent or sign you in again.",
-        },
-      ];
-
-    default:
-      return prev;
-  }
-}
-
-function reduceWorkers(
-  prev: Record<string, Worker>,
-  event: HarnessEvent,
-): Record<string, Worker> {
-  switch (event.type) {
-    case "worker_spawned":
-      return {
-        ...prev,
-        [event.worker_id]: {
-          id: event.worker_id,
-          number: event.number || undefined,
-          role: event.role,
-          provider: event.provider,
-          isolation: event.isolation,
-          cwd: event.cwd,
-          status: "running",
-          summary: "",
-          usage: {
-            input_tokens: 0,
-            output_tokens: 0,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 0,
-          },
-          diff: null,
-          branch: null,
-          is_error: false,
-          startedAt: Date.now(),
-          currentTool: null,
-          activity: [],
-          verification: null,
-          // An approved delegation spawns under the id it waited with; keep its task.
-          task: event.task || prev[event.worker_id]?.task,
-        },
-      };
-
-    case "worker_status_changed": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: { ...existing, status: event.status, held: event.status === "held" ? existing.held : null },
-      };
-    }
-
-    case "worker_held": {
-      // Held before it spawned, so the worker may not be on the board yet.
-      const existing = prev[event.worker_id];
-      return {
-        ...prev,
-        [event.worker_id]: {
-          ...(existing ?? {
-            id: event.worker_id,
-            provider: "",
-            isolation: "",
-            cwd: "",
-            summary: "",
-            usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
-            diff: null,
-            branch: null,
-            is_error: false,
-            startedAt: Date.now(),
-            currentTool: null,
-            activity: [],
-            verification: null,
-          }),
-          role: event.role,
-          task: event.task,
-          status: "held",
-          held: { reason: event.reason, until: event.until },
-        },
-      };
-    }
-
-    case "prompt_size": {
-      // Workers run under their own id; anything else (the head, a reviewer) isn't one.
-      const existing = prev[event.run_id];
-      if (!existing) return prev;
-      return { ...prev, [event.run_id]: { ...existing, promptTokens: event.tokens } };
-    }
-
-    case "worker_revising": {
-      // Another pass on the same branch: the old result and checks no longer describe it.
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: {
-          ...existing,
-          status: "preparing",
-          summary: "",
-          is_error: false,
-          verification: null,
-          currentTool: null,
-          revision: event.revision,
-        },
-      };
-    }
-
-    case "pull_request_opened": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: {
-          ...existing,
-          pullRequest: {
-            url: event.url,
-            number: event.number,
-            remote_branch: event.remote_branch,
-            via: existing.pullRequest?.via ?? "gh",
-          },
-        },
-      };
-    }
-
-    case "worker_finished": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: {
-          ...existing,
-          // A stop arrives as its own status change first; `is_error` alone would call it
-          // a failure.
-          status: existing.status === "cancelled" ? "cancelled" : event.is_error ? "failed" : "done",
-          currentTool: null,
-          summary: event.summary,
-          usage: event.usage,
-          diff: event.diff,
-          is_error: event.is_error,
-        },
-      };
-    }
-
-    case "merge_requested": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: { ...existing, branch: event.branch, diff: event.diff },
-      };
-    }
-
-    case "delegation_requested":
-      return {
-        ...prev,
-        [event.worker_id]: {
-          id: event.worker_id,
-          role: event.role,
-          provider: "",
-          isolation: "",
-          cwd: "",
-          status: "awaiting_approval",
-          summary: "",
-          usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
-          diff: null,
-          branch: null,
-          is_error: false,
-          startedAt: Date.now(),
-          currentTool: null,
-          activity: [],
-          verification: null,
-          task: event.task,
-        },
-      };
-
-    case "delegation_declined": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: { ...existing, status: "cancelled", summary: `Declined: ${event.reason}` },
-      };
-    }
-
-    case "merge_landed": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: {
-          ...existing,
-          branch: null,
-          landed: { commit: event.commit, automatic: event.automatic },
-        },
-      };
-    }
-
-    case "merge_reverted": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return { ...prev, [event.worker_id]: { ...existing, landed: null } };
-    }
-
-    case "verification_started":
-    case "verification_check":
-    case "verification_finished": {
-      const existing = prev[event.worker_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.worker_id]: { ...existing, verification: reduceVerification(existing.verification, event) },
-      };
-    }
-
-    // A worker's own stream: its run id is its worker id. Kept, rather than dropped, so
-    // the rail shows what a worker is doing instead of only that it is running.
-    case "tool_call": {
-      const existing = prev[event.run_id];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [event.run_id]: {
-          ...existing,
-          currentTool: event.name,
-          activity: pushActivity(existing.activity, {
-            kind: "tool",
-            name: event.name,
-            detail: toolDetail(event.input),
-          }),
-        },
-      };
-    }
-
-    case "assistant_text": {
-      const existing = prev[event.run_id];
-      if (!existing || event.partial || !event.text.trim()) return prev;
-      return {
-        ...prev,
-        [event.run_id]: {
-          ...existing,
-          activity: pushActivity(existing.activity, { kind: "text", text: event.text.trim() }),
-        },
-      };
-    }
-
-    default:
-      return prev;
-  }
-}
-
-/** The engine's landing rule (`Autonomy::lands`), so a change about to land by itself is
- * not first announced as waiting for review. */
-function landsByItself(level: Autonomy, report: VerificationReport): boolean {
-  if (level !== "land_safe" && level !== "land_most") return false;
-  const ceiling = level === "land_safe" ? ["low"] : ["low", "medium"];
-  return (
-    report.verified &&
-    ceiling.includes(report.risk) &&
-    !report.checks.some((check) => check.status === "failed" || check.status === "error")
-  );
-}
-
-function reduceVerification(prev: Verification | null, event: HarnessEvent): Verification | null {
-  switch (event.type) {
-    case "verification_started":
-      return { state: "running", checks: [] };
-    case "verification_check":
-      // A check can arrive without its start when the window opened mid-run.
-      return prev?.state === "done"
-        ? prev
-        : { state: "running", checks: [...(prev?.checks ?? []), event.check] };
-    case "verification_finished":
-      return { state: "done", report: event.report };
-    default:
-      return prev;
-  }
-}
-
-/** Recent activity only: a long-running worker would otherwise grow without bound. */
-const ACTIVITY_LIMIT = 40;
-
-function pushActivity(list: WorkerActivity[], item: WorkerActivity): WorkerActivity[] {
-  const next = [...list, item];
-  return next.length > ACTIVITY_LIMIT ? next.slice(next.length - ACTIVITY_LIMIT) : next;
-}
-
-/** The one argument that says what a tool call is about — a path, a command, a query. */
-function toolDetail(input: unknown): string | null {
-  if (!input || typeof input !== "object") return null;
-  const fields = input as Record<string, unknown>;
-  for (const key of ["file_path", "path", "command", "pattern", "url", "description"]) {
-    const value = fields[key];
-    if (typeof value === "string" && value.trim()) {
-      const line = value.trim().split("\n")[0];
-      return line.length > 120 ? `${line.slice(0, 117)}…` : line;
-    }
-  }
-  return null;
-}
-
-/** The command or file behind a permission request, when the description doesn't
- * already say it. */
-function permissionDetail(input: unknown, description: string): string | null {
-  if (!input || typeof input !== "object") return null;
-  const fields = input as Record<string, unknown>;
-  for (const key of ["command", "file_path", "path", "url", "pattern"]) {
-    const value = fields[key];
-    if (typeof value === "string" && value.trim() && !description.includes(value.trim())) {
-      return value.trim();
-    }
-  }
-  return null;
-}
-
-/** What an event moved between the parts of the system, for the flow view. */
-function toFlow(
-  event: HarnessEvent,
-  headRun: string | null,
-  workers: Record<string, Worker>,
-): Flow | null {
-  const at = Date.now();
-  const name = (id: string, role?: string, number?: number) => {
-    const worker = workers[id];
-    const n = number ?? worker?.number;
-    return `${n ? `#${n} ` : ""}${role ?? worker?.role ?? "worker"}`;
-  };
-  const flow = (from: string, fromLabel: string, to: string, toLabel: string, kind: Flow["kind"], text: string, workerId?: string): Flow => ({
-    at, from, fromLabel, to, toLabel, kind, text, workerId,
-  });
-  switch (event.type) {
-    case "user_message":
-      return flow("you", "You", "head", "Head agent", "message", event.text);
-    case "run_finished":
-      if (event.run_id !== headRun || event.is_error || !event.text.trim()) return null;
-      return flow("head", "Head agent", "you", "You", "reply", event.text);
-    case "permission_request":
-      if (event.run_id !== headRun) return null;
-      return flow("head", "Head agent", "you", "You", "ask", `wants to: ${event.description}`);
-    case "delegation_requested":
-      return flow("head", "Head agent", "you", "You", "ask", `wants to start ${event.role}: ${event.task}`, event.worker_id);
-    case "worker_spawned":
-      return flow("head", "Head agent", event.worker_id, name(event.worker_id, event.role, event.number || undefined), "task", event.task ?? "", event.worker_id);
-    case "worker_finished":
-      return flow(event.worker_id, name(event.worker_id), "head", "Head agent", "result", event.summary, event.worker_id);
-    case "merge_requested":
-      return flow(event.worker_id, name(event.worker_id), "branch", "Your branch", "review", `${event.diff.files_changed} file(s), +${event.diff.insertions} −${event.diff.deletions}`, event.worker_id);
-    case "verification_finished":
-      return flow(event.worker_id, name(event.worker_id), "you", "You", "checks", `${event.report.verified ? "" : "unverified, "}${event.report.risk} risk`, event.worker_id);
-    case "merge_landed":
-      return flow(event.worker_id, name(event.worker_id), "branch", "Your branch", "landed", event.automatic ? "landed by itself" : "merged", event.worker_id);
-    case "merge_reverted":
-      return flow("branch", "Your branch", event.worker_id, name(event.worker_id), "undone", "the merge was undone", event.worker_id);
-    case "worker_revising":
-      return flow("you", "You", event.worker_id, name(event.worker_id), "revision", `revision ${event.revision}`, event.worker_id);
-    case "pull_request_opened":
-      return flow(event.worker_id, name(event.worker_id), "github", "GitHub", "pr", event.number ? `#${event.number} · ${event.remote_branch}` : event.remote_branch, event.worker_id);
-    default:
-      return null;
-  }
-}
-
-/** Events after which the code may look different. */
-/**
- * What a project's engine says that belongs in the chat beside the head agent's own
- * words: its work landing, or not. The rest of a project's events show in the inbox,
- * Flow and the worker rail.
- */
-const PROJECT_CHAT_EVENTS = new Set<HarnessEvent["type"]>(["merge_landed", "merge_reverted", "merge_not_landed"]);
-
-const CHANGES_CODE = new Set<HarnessEvent["type"]>([
-  "worker_spawned",
-  "worker_finished",
-  "worker_revising",
-  "merge_requested",
-  "merge_landed",
-  "merge_reverted",
-  "run_finished",
-  "permission_resolved",
-]);
-
-/** The head agent's earlier conversation, rebuilt from its recorded events. */
-/** An agent's image joins the row of the one before it, from the same agent. */
-function addShot(prev: ChatItem[], runId: string, path: string | undefined): ChatItem[] {
-  if (!path) return prev;
-  const last = prev[prev.length - 1];
-  if (last?.kind === "shots" && last.runId === runId) {
-    return [...prev.slice(0, -1), { ...last, paths: [...last.paths, path] }];
-  }
-  return [...prev, { kind: "shots", runId, paths: [path] }];
-}
-
-/** Where history restored after a restart or a switch ends. */
-const EARLIER = "Earlier conversation above.";
-
-/** The divider between conversations in the chat. */
-const NEW_CONVERSATION =
-  "New conversation from here. The head agent doesn't remember anything above this line; workers and reviews carry on as before.";
-
-function historyToChat(events: HarnessEvent[]): ChatItem[] {
-  let items: ChatItem[] = [];
-  for (const event of events) {
-    switch (event.type) {
-      case "tool_image":
-        items = addShot(items, event.run_id, event.path);
-        break;
-      case "user_message":
-        items.push({ kind: "user", text: event.text, attached: event.attachments?.length });
-        break;
-      case "head_notice":
-        items.push({ kind: "notice", tone: "info", text: noticeLine(event.text) });
-        break;
-      case "conversation_reset":
-        // Earlier conversations stay readable above a divider; the head agent only
-        // remembers what comes after the last one.
-        if (items.length > 0) items.push({ kind: "notice", tone: "info", text: NEW_CONVERSATION });
-        break;
-      case "assistant_text":
-        if (!event.partial) items.push({ kind: "assistant", text: event.text });
-        break;
-      case "tool_call":
-        items.push({ kind: "tool", name: event.name, toolUseId: event.tool_use_id });
-        break;
-      case "turn_interrupted":
-        items.push({ kind: "notice", tone: "info", text: "Stopped." });
-        break;
-      case "error":
-        items.push({ kind: "notice", tone: "error", text: event.message });
-        break;
-      default:
-        break;
-    }
-  }
-  return items;
-}
-
-/** A harness notice to the head agent, as the chat shows it: Meridian's, not yours. */
-function noticeLine(text: string): string {
-  return `Meridian told the head agent: ${text}`;
-}
-
-function firstLine(text: string): string {
-  const line = text.trim().split("\n")[0] ?? "";
-  return line.length > 140 ? `${line.slice(0, 137)}…` : line;
 }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Autonomy } from "./types";
+import { useEscape } from "./useEscape";
 
 /** The four stops, most supervised first. Mirrors `Autonomy` in the engine. */
 export const STOPS: { level: Autonomy; label: string; description: string }[] = [
@@ -95,20 +96,14 @@ export default function AutonomyDial({ level, onChange, trusted, onTrust }: Prop
   const current = STOPS[Math.round(shown)] ?? STOPS[1];
 
   // Outside click or Escape closes it.
+  useEscape(() => setOpen(false), open);
   useEffect(() => {
     if (!open) return;
     const onDown = (e: PointerEvent) => {
       if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
     window.addEventListener("pointerdown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
+    return () => window.removeEventListener("pointerdown", onDown);
   }, [open]);
 
   /** Where along the track a pointer is, in stops (0 to 3, fractional while dragging). */

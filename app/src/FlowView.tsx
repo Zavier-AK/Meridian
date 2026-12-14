@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEven
 import type { Flow, Plan, ProjectView, Worker } from "./types";
 import type { InboxItem } from "./Inbox";
 import { projectColour } from "./ProjectRail";
+import { useEscape } from "./useEscape";
 
 type Props = {
   workers: Worker[];
@@ -28,7 +29,7 @@ type FlowNode = {
   item?: InboxItem;
   fresh: boolean;
 };
-type Island = { key: string; name: string; colour: string; x: number; y: number; w: number; h: number; nodes: FlowNode[] };
+type Island = { key: string; name: string; colour: string; x: number; y: number; w: number; h: number; nodes: FlowNode[]; hidden: number };
 
 const LIVE = new Set(["queued", "blocked", "preparing", "running"]);
 const PULSE_MS = 3500;
@@ -90,7 +91,7 @@ function clip(text: string, length: number): string {
 }
 
 /** Islands in rows of up to three under the head agent; each island's nodes in two staggered columns. */
-function layout(groups: { key: string; name: string; colour: string; nodes: Omit<FlowNode, "x" | "y">[] }[]): {
+export function layout(groups: { key: string; name: string; colour: string; nodes: Omit<FlowNode, "x" | "y">[]; hidden?: number }[]): {
   islands: Island[];
   width: number;
   height: number;
@@ -115,7 +116,7 @@ function layout(groups: { key: string; name: string; colour: string; nodes: Omit
         x: x + 12 + (n % 2) * (NODE_W + COL_GAP),
         y: y + drift + 58 + Math.floor(n / 2) * (NODE_H + ROW_GAP) + (n % 2) * 28,
       }));
-      islands.push({ key: group.key, name: group.name, colour: group.colour, x, y: y + drift, w, h, nodes });
+      islands.push({ key: group.key, name: group.name, colour: group.colour, x, y: y + drift, w, h, nodes, hidden: group.hidden ?? 0 });
       x += w + ISLAND_GAP;
       rowH = Math.max(rowH, h + drift);
     });
@@ -123,6 +124,21 @@ function layout(groups: { key: string; name: string; colour: string; nodes: Omit
     y += rowH + ISLAND_GAP / 2;
   }
   return { islands, width: Math.max(width, HEAD.w), height: y };
+}
+
+/**
+ * A key for each row of the log. Two movements of the same kind between the same two
+ * places in the same millisecond (two permission asks from parallel tool calls) would
+ * otherwise share one, and React would mix their rows up.
+ */
+export function withKeys(flows: Flow[]): { flow: Flow; key: string }[] {
+  const seen = new Map<string, number>();
+  return flows.map((flow) => {
+    const base = `${flow.at}-${flow.from}-${flow.to}-${flow.kind}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return { flow, key: n === 0 ? base : `${base}-${n}` };
+  });
 }
 
 /** A soft curve from the bottom of one point to the top of another. */
@@ -167,12 +183,7 @@ export default function FlowView({ workers, flows, items, projects, homeRoot, he
     return () => clearInterval(timer);
   }, [latest]);
 
-  useEffect(() => {
-    if (!openPin) return;
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && setOpenPin(null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [openPin]);
+  useEscape(() => setOpenPin(null), openPin !== null);
 
   const freshWorkers = useMemo(
     () => new Set(flows.filter((f) => now - f.at < PULSE_MS && f.workerId).map((f) => f.workerId!)),
@@ -318,6 +329,8 @@ export default function FlowView({ workers, flows, items, projects, homeRoot, he
               aria-hidden="true"
             >
               {island.name}
+              {/* Only the first few nodes fit on an island; say how many more there are. */}
+              {island.hidden > 0 && <span className="flow-island-more"> · +{island.hidden} more</span>}
             </div>
           ))}
 
@@ -405,9 +418,9 @@ export default function FlowView({ workers, flows, items, projects, homeRoot, he
             <p className="muted">Messages, tasks, results and merges show up here as they happen.</p>
           ) : (
             <ol>
-              {flows.slice(0, 80).map((flow) => (
+              {withKeys(flows.slice(0, 80)).map(({ flow, key }) => (
                 <li
-                  key={`${flow.at}-${flow.from}-${flow.to}-${flow.kind}`}
+                  key={key}
                   className={`flow-log-row ${flow.kind} ${flow.workerId ? "clickable" : ""} ${now - flow.at < PULSE_MS ? "fresh" : ""}`}
                   onClick={() => flow.workerId && onSelectWorker(flow.workerId)}
                 >
