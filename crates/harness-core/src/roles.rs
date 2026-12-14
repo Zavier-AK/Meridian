@@ -300,6 +300,10 @@ pub struct VerifyConfig {
     /// failed, before the person sees it. 0 shows every failure to the person as it is.
     #[serde(default = "default_fix_rounds")]
     pub fix_rounds: u32,
+
+    /// How to serve the app, for screenshots of a change before and after on its card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<crate::proof::PreviewConfig>,
 }
 
 fn default_verify_timeout() -> u64 {
@@ -321,6 +325,7 @@ impl Default for VerifyConfig {
             reviewer: None,
             escalate_to: None,
             fix_rounds: default_fix_rounds(),
+            preview: None,
         }
     }
 }
@@ -522,6 +527,9 @@ impl RoleRegistry {
                     role.isolation.as_str()
                 );
             }
+        }
+        if let Some(preview) = &self.verify.preview {
+            preview.validate()?;
         }
         if self.verify.fix_rounds > MAX_FIX_ROUNDS {
             bail!("verify.fix_rounds is at most {MAX_FIX_ROUNDS}");
