@@ -90,10 +90,9 @@ pub struct AppState {
 /// suspension.
 struct Session {
     harness: Arc<Harness>,
-    head: Head,
-    /// When the head agent last started, so one that dies again straight away is not
-    /// restarted in a loop.
-    head_started: std::time::Instant,
+    /// The head agent, behind its own lock: a turn being sent or a head agent starting
+    /// waits on this, not on the map of projects, so every other command carries on.
+    head: Arc<HeadCell>,
     project_root: PathBuf,
     roles_file: PathBuf,
     model: Option<String>,
@@ -108,9 +107,79 @@ enum Head {
     Suspended,
 }
 
-impl Session {
+/// The head agent and when it last started, held while anything talks to it or
+/// restarts it.
+struct HeadSlot {
+    head: Head,
+    /// When the head agent last started, so one that dies again straight away is not
+    /// restarted in a loop.
+    started: std::time::Instant,
+}
+
+/// A project's head agent, shared out of the map of projects. Whoever works with the
+/// process locks `slot`, for as long as that takes; whether it is up, and where its tools
+/// are served, can be read at any time without waiting for them.
+struct HeadCell {
+    slot: Mutex<HeadSlot>,
+    /// Up or not, and the MCP url when up; kept in step with `slot` by [`HeadCell::put`].
+    seen: std::sync::Mutex<(bool, String)>,
+}
+
+impl HeadCell {
+    fn new(head: Head) -> Arc<Self> {
+        Arc::new(Self {
+            seen: std::sync::Mutex::new(Self::seen_of(&head)),
+            slot: Mutex::new(HeadSlot {
+                head,
+                started: std::time::Instant::now(),
+            }),
+        })
+    }
+
+    /// Put `head` in the slot, returning what was there.
+    fn put(&self, slot: &mut HeadSlot, head: Head) -> Head {
+        self.note(&head);
+        std::mem::replace(&mut slot.head, head)
+    }
+
+    fn note(&self, head: &Head) {
+        *self.seen.lock().expect("not poisoned") = Self::seen_of(head);
+    }
+
+    fn seen_of(head: &Head) -> (bool, String) {
+        match head {
+            Head::Live(orchestrator) => (true, orchestrator.mcp_url()),
+            Head::Suspended => (false, String::new()),
+        }
+    }
+
     fn is_live(&self) -> bool {
-        matches!(self.head, Head::Live(_))
+        self.seen.lock().expect("not poisoned").0
+    }
+
+    fn mcp_url(&self) -> String {
+        self.seen.lock().expect("not poisoned").1.clone()
+    }
+}
+
+/// What a command needs from a project to work with its head agent, cloned out of the
+/// map so the map's lock is let go before anything slow is awaited.
+#[derive(Clone)]
+struct HeadHandle {
+    harness: Arc<Harness>,
+    cell: Arc<HeadCell>,
+    project_root: PathBuf,
+    model: Option<String>,
+}
+
+impl Session {
+    fn head_handle(&self) -> HeadHandle {
+        HeadHandle {
+            harness: Arc::clone(&self.harness),
+            cell: Arc::clone(&self.head),
+            project_root: self.project_root.clone(),
+            model: self.model.clone(),
+        }
     }
 }
 
