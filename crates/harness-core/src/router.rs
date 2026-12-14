@@ -212,6 +212,28 @@ const LIVE_PHRASES: &[&str] = &[
     "is open",
     "opened",
     "working on",
+    // How the build is doing on CI, not something the side chat can run or see.
+    "build green",
+    "build red",
+    "build broken",
+    "build passing",
+    "build failing",
+    "build pass",
+    "tests pass",
+    "tests passed",
+    "tests passing",
+    "tests failing",
+    "is it green",
+    // How things are going, in so many words.
+    "how's it going",
+    "hows it going",
+    "how is it going",
+    "how it's going",
+    "how are things",
+    "any news",
+    "any update",
+    "what's new",
+    "whats new",
 ];
 
 fn has_word(text: &str, words: &[&str]) -> bool {
@@ -245,6 +267,43 @@ const WORK_VERBS: &[&str] = &[
 
 fn contains_any(text: &str, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
+}
+
+/// `phrase` in `text` as whole words: "add" is in "please add a test", not in "address".
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    text.match_indices(phrase).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + phrase.len()..].chars().next();
+        !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+    })
+}
+
+/// `text` begins with the word `word`: "fix the bug", not "fixture".
+fn starts_with_word(text: &str, word: &str) -> bool {
+    text.strip_prefix(word)
+        .is_some_and(|rest| !rest.chars().next().is_some_and(char::is_alphanumeric))
+}
+
+/// Lower-cased, with typographic apostrophes and odd spaces made plain, so "What’s"
+/// typed on a phone reads the same as "what's".
+fn normalized(message: &str) -> String {
+    message
+        .trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '\u{2018}' | '\u{2019}' | '\u{02bc}' | '\u{ff07}' => '\'',
+            c if c.is_whitespace() && c != '\n' => ' ',
+            c => c,
+        })
+        .collect()
+}
+
+/// Ends with a question mark, past any closing `!`, `.`, `)` or quote: "really?!".
+fn ends_as_question(text: &str) -> bool {
+    let end = text
+        .trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '!' | '.' | ')' | '"' | '\''));
+    end.ends_with('?') || end.ends_with('\u{ff1f}')
 }
 
 fn file_like(text: &str) -> bool {
@@ -309,15 +368,15 @@ fn role_for(text: &str, roles: &[RoleBrief]) -> Option<String> {
 
 /// What the rules can say for sure, or `None` when it's for the model to decide.
 pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
-    let text = message.trim().to_lowercase();
+    let text = normalized(message);
     if text.is_empty() {
         return None;
     }
     let first_line = text.lines().next().unwrap_or("");
     let asks_for_work = WORK_VERBS.iter().any(|v| {
-        first_line.starts_with(v)
-            || first_line.contains(&format!("you {v}"))
-            || first_line.contains(&format!("please {v}"))
+        starts_with_word(first_line, v)
+            || contains_phrase(first_line, &format!("you {v}"))
+            || contains_phrase(first_line, &format!("please {v}"))
     });
     let route = |lane, role, reason: &str| Route {
         lane,
@@ -344,9 +403,9 @@ pub fn by_rules(message: &str, roles: &[RoleBrief]) -> Option<Route> {
             "needs GitHub, another project or live status",
         ));
     }
-    let question = text.len() < 240
+    let question = text.chars().count() < 240
         && !asks_for_work
-        && (text.ends_with('?') || QUESTION_STARTS.iter().any(|s| text.starts_with(s)));
+        && (ends_as_question(&text) || QUESTION_STARTS.iter().any(|s| text.starts_with(s)));
 
     match (question, build, general) {
         (true, _, false) => Some(route(Lane::Question, None, "a short question, not a task")),
@@ -672,6 +731,131 @@ mod tests {
         let h = hint(&r);
         assert!(
             h.contains("Build") && h.contains("builder") && h.contains("not the person's words")
+        );
+    }
+
+    /// Many realistic messages, each with where it must (or must not) go. The side chat
+    /// only reads the folder; anything live is the head agent's.
+    #[test]
+    fn a_table_of_real_messages_goes_where_it_should() {
+        use Lane::*;
+        // (message, the lane the rules must give; None = left to the model)
+        let table: &[(&str, Option<Lane>)] = &[
+            // GitHub, CI, status: the head agent.
+            ("any updates on the PR?", Some(General)),
+            ("Any update on the pull request?", Some(General)),
+            ("is the build green?", Some(General)),
+            ("did the tests pass on main?", Some(General)),
+            ("are the tests passing?", Some(General)),
+            ("what changed since yesterday?", Some(General)),
+            ("what did the workers do overnight?", Some(General)),
+            ("how's it going?", Some(General)),
+            ("How’s it going?", Some(General)),
+            ("how is the night shift going?", Some(General)),
+            ("summarise my open PRs", Some(General)),
+            ("show me the open issues", Some(General)),
+            ("list my repos", Some(General)),
+            ("check github for new issues", Some(General)),
+            ("Check the CI", Some(General)),
+            ("CHECK THE CI!!!", Some(General)),
+            ("what's the latest release?", Some(General)),
+            ("what's the status of my repos?", Some(General)),
+            ("status?", Some(General)),
+            ("Status", Some(General)),
+            ("whats up with the CI", Some(General)),
+            ("can you check on the PRs", Some(General)),
+            ("have any PRs landed?", Some(General)),
+            ("PR #12 — merged?", Some(General)),
+            ("what's in PR#42?", Some(General)),
+            ("Changelog: what's new?", Some(General)),
+            ("any news?", Some(General)),
+            ("ci/cd broken again?", Some(General)),
+            // Small questions the files or general knowledge answer: the side chat.
+            ("what's this regex do", Some(Question)),
+            ("What’s this regex do", Some(Question)),
+            ("WHAT DOES THIS FUNCTION DO?", Some(Question)),
+            ("where is the prefix computed?", Some(Question)),
+            ("what is a closure in rust?", Some(Question)),
+            ("explain the difference between Rc and Arc", Some(Question)),
+            ("who wrote this module?", Some(Question)),
+            ("what does main.rs do?", Some(Question)),
+            ("Where is the merge gate's risk decided?!", Some(Question)),
+            ("is that right?!", Some(Question)),
+            ("where is auth handled", Some(Question)),
+            ("is there a test for the router?", Some(Question)),
+            ("does the router have tests?", Some(Question)),
+            ("Additionally, what does the parser do?", Some(Question)),
+            ("Sender field: where is it set?", Some(Question)),
+            ("Builder pattern: why is it used here?", Some(Question)),
+            ("¿qué hace esta función?", Some(Question)),
+            ("这个函数做什么？", Some(Question)),
+            ("what\u{a0}does this do", Some(Question)),
+            ("   what does this do?   ", Some(Question)),
+            // Work, however it is phrased: never the side chat.
+            ("can you fix the login bug?", Some(Build)),
+            ("please add a test for the parser?", Some(Build)),
+            ("Fix the flaky test in src/a.rs", Some(Build)),
+            // Nothing to go on: no route, and nothing panics.
+            ("", None),
+            ("   ", None),
+            ("\n\n", None),
+        ];
+        let mut wrong = Vec::new();
+        for (message, want) in table {
+            let got = by_rules(message, &roles()).map(|r| r.lane);
+            if got != *want {
+                wrong.push(format!("{message:?}: want {want:?}, got {got:?}"));
+            }
+        }
+        assert!(wrong.is_empty(), "misrouted:\n{}", wrong.join("\n"));
+    }
+
+    /// Asking for work starts with the verb itself, not a word that begins like one.
+    #[test]
+    fn work_verbs_are_whole_words() {
+        assert!(starts_with_word("fix the bug", "fix"));
+        assert!(starts_with_word("fix", "fix"));
+        assert!(!starts_with_word("fixture files", "fix"));
+        assert!(contains_phrase("could you add a test", "you add"));
+        assert!(!contains_phrase("did you address it", "you add"));
+        assert!(!contains_phrase("bayou add", "you add"));
+    }
+
+    /// Nothing about the message's size or content makes the rules panic or stall, and a
+    /// very long message is never taken for a quick question.
+    #[test]
+    fn odd_and_huge_messages_are_handled() {
+        let long = "what does this do? ".repeat(5000);
+        let r = by_rules(&long, &roles());
+        assert!(!matches!(
+            r,
+            Some(Route {
+                lane: Lane::Question,
+                ..
+            })
+        ));
+        // Just under and over the limit, counted in characters, not bytes: 200 CJK
+        // characters are 600 bytes but still a short question.
+        let cjk = format!("{}？", "字".repeat(200));
+        assert_eq!(
+            by_rules(&cjk, &roles()).map(|r| r.lane),
+            Some(Lane::Question)
+        );
+        for odd in [
+            "\u{0}",
+            "🙂🙂🙂",
+            "?",
+            "?!?!",
+            "```",
+            "a.rs",
+            "\u{202e}what?",
+        ] {
+            let _ = by_rules(odd, &roles());
+        }
+        // The model's prompt is cut by characters, so a multi-byte message doesn't split.
+        let _ = prompt(
+            &"é".repeat(3000).chars().take(2000).collect::<String>(),
+            &roles(),
         );
     }
 }

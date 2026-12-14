@@ -84,6 +84,8 @@ pub(crate) async fn open_session(
 ) -> Result<SessionInfo, String> {
     let key = project_key(&project_root);
     let home = harness_core::orchestrator::is_home(&PathBuf::from(&key));
+    let gate = Arc::clone(state.opening.lock().await.entry(key.clone()).or_default());
+    let _opening = gate.lock().await;
 
     // Already open: bring it to the front (home's head agent back up, if it was down).
     {
@@ -374,9 +376,14 @@ async fn describe(key: &str, session: &Session) -> SessionInfo {
 
 /// Canonical key for a project path. Canonicalized so the same project reached by two
 /// spellings is one entry rather than two competing sessions over the same worktrees.
+/// A path that can't be canonicalized (gone, or on a drive not connected) is still
+/// tidied, so `/a/b/` and `/a/./b` are the same key as `/a/b`.
 pub(crate) fn project_key(path: &str) -> String {
     let path = PathBuf::from(path);
-    path.canonicalize().unwrap_or(path).display().to_string()
+    path.canonicalize()
+        .unwrap_or_else(|_| path.components().collect())
+        .display()
+        .to_string()
 }
 
 /// Which project a command is about: the one it names, or the one in front.
@@ -667,8 +674,26 @@ pub(crate) async fn close_project(
     project: Option<String>,
 ) -> Result<(), String> {
     let key = key_for(&state, project).await?;
-    shut_project(&state, &key).await?;
+    refuse_closing_home(&state, &key).await?;
+    let shut = shut_project(&state, &key).await;
+    // Gone from the sidebar either way (`shut_project` takes it out of the map before
+    // anything can fail), so it must not come back at the next launch either.
     forget_open_project(&state, &key).await;
+    shut
+}
+
+/// Home holds the one head agent and is never closed: closing it (a voice "close the
+/// project" with Home in front) left every chat command failing with "the home chat is
+/// not open" until the app was restarted.
+async fn refuse_closing_home(state: &AppState, key: &str) -> Result<(), String> {
+    let projects = state.projects.lock().await;
+    let is_home = match projects.get(key) {
+        Some(session) => harness_core::orchestrator::is_home(&session.project_root),
+        None => harness_core::orchestrator::is_home(std::path::Path::new(key)),
+    };
+    if is_home {
+        return Err("Home is always open; there is nothing to close".into());
+    }
     Ok(())
 }
 
@@ -685,28 +710,40 @@ async fn shut_project(state: &AppState, key: &str) -> Result<(), String> {
     // A night shift is not left running where nobody can see or stop it. What it kept
     // stays on its branch.
     session.harness.stop_night().await;
-    if let Head::Live(orchestrator) = std::mem::replace(&mut session.head, Head::Suspended) {
-        orchestrator
-            .shutdown()
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-    }
+    let shut = match std::mem::replace(&mut session.head, Head::Suspended) {
+        Head::Live(orchestrator) => orchestrator.shutdown().await.map_err(|e| format!("{e:#}")),
+        Head::Suspended => Ok(()),
+    };
     drop(projects);
 
+    // Out of the map whatever happened above, so nothing may still point at it.
     let mut active = state.active.lock().await;
     if active.as_deref() == Some(key.as_str()) {
         *active = None;
     }
-    Ok(())
+    shut
 }
 
 #[tauri::command]
 pub(crate) async fn stop_session(state: State<'_, AppState>) -> Result<(), String> {
+    stop_all(&state).await
+}
+
+/// Shut every project down. One that fails to shut down cleanly doesn't keep the rest
+/// running: each is tried, and the failures are reported together.
+async fn stop_all(state: &AppState) -> Result<(), String> {
     let keys: Vec<String> = state.projects.lock().await.keys().cloned().collect();
+    let mut failed = Vec::new();
     for key in keys {
-        shut_project(&state, &key).await?;
+        if let Err(error) = shut_project(state, &key).await {
+            failed.push(format!("{key}: {error}"));
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -735,5 +772,121 @@ mod tests {
         let key = project_key("/definitely/not/here");
         assert_eq!(key, project_key("/definitely/not/here"));
         assert!(key.contains("not/here"));
+    }
+
+    #[test]
+    fn a_missing_path_is_keyed_the_same_however_it_is_spelled() {
+        // A project on a drive that isn't connected can't be canonicalized; its key
+        // still mustn't depend on a trailing slash or a `.`.
+        let key = project_key("/Volumes/gone/app");
+        assert_eq!(project_key("/Volumes/gone/app/"), key);
+        assert_eq!(project_key("/Volumes/gone/./app//"), key);
+        assert_eq!(key, "/Volumes/gone/app");
+    }
+
+    /// A project's engine with no head agent, in a temporary folder.
+    fn session_in(root: &std::path::Path, home: bool) -> Session {
+        std::fs::create_dir_all(root.join(".harness")).unwrap();
+        if home {
+            let marker = root.join(harness_core::orchestrator::HOME_MARKER);
+            std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+            std::fs::write(marker, "").unwrap();
+        }
+        let roles = root.join("roles.toml");
+        std::fs::write(&roles, include_str!("../../../../roles.toml")).unwrap();
+        let registry = RoleRegistry::load(&roles).unwrap();
+        let store = Store::open(root.join(".harness/sessions.db")).unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        Session {
+            harness: Arc::new(Harness::new(
+                registry,
+                Workspaces::new(root.to_path_buf()),
+                store,
+                "s-test",
+                tx,
+            )),
+            head: Head::Suspended,
+            head_started: std::time::Instant::now(),
+            project_root: root.to_path_buf(),
+            roles_file: roles,
+            model: None,
+        }
+    }
+
+    async fn state_with(sessions: Vec<(String, Session)>, active: Option<&str>) -> AppState {
+        let state = AppState::default();
+        state.projects.lock().await.extend(sessions);
+        *state.active.lock().await = active.map(str::to_string);
+        state
+    }
+
+    #[tokio::test]
+    async fn home_cannot_be_closed_but_a_project_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("Meridian Home");
+        let proj = dir.path().join("my app");
+        let (home_key, proj_key) = (home.display().to_string(), proj.display().to_string());
+        let state = state_with(
+            vec![
+                (home_key.clone(), session_in(&home, true)),
+                (proj_key.clone(), session_in(&proj, false)),
+            ],
+            Some(&home_key),
+        )
+        .await;
+
+        // "Close the project" with Home in front: refused, and the head stays reachable.
+        assert!(refuse_closing_home(&state, &home_key).await.is_err());
+        assert_eq!(head_key(&state).await.unwrap(), home_key);
+        assert!(refuse_closing_home(&state, &proj_key).await.is_ok());
+        // Not open at all, but a home folder by its marker: refused too.
+        state.projects.lock().await.remove(&home_key);
+        assert!(refuse_closing_home(&state, &home_key).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn shutting_a_project_in_front_leaves_nothing_in_front() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join("app");
+        let key = proj.display().to_string();
+        let state = state_with(vec![(key.clone(), session_in(&proj, false))], Some(&key)).await;
+        assert_eq!(key_for(&state, None).await.unwrap(), key);
+
+        shut_project(&state, &key).await.unwrap();
+        assert!(state.projects.lock().await.is_empty());
+        assert_eq!(*state.active.lock().await, None);
+        assert!(key_for(&state, None).await.is_err());
+        // Twice is harmless.
+        shut_project(&state, &key).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stopping_everything_shuts_every_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = (0..3)
+            .map(|i| {
+                let root = dir.path().join(format!("p{i}"));
+                (root.display().to_string(), session_in(&root, false))
+            })
+            .collect();
+        let state = state_with(sessions, Some("p1")).await;
+        stop_all(&state).await.unwrap();
+        assert!(state.projects.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_message_for_a_head_that_is_down_is_an_error_not_a_hang() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let key = home.display().to_string();
+        let state = state_with(vec![(key.clone(), session_in(&home, true))], None).await;
+        let sent = message_head(&state, "/elsewhere/app", "hi", HeadMessage::Notify).await;
+        assert!(sent.unwrap_err().contains("not running"));
+        // No home at all: said plainly.
+        let empty = AppState::default();
+        assert!(head_key(&empty).await.is_err());
+        assert!(message_head(&empty, &key, "hi", HeadMessage::Send)
+            .await
+            .is_err());
     }
 }
