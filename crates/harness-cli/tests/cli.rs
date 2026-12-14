@@ -383,6 +383,35 @@ impl Drop for Server {
 }
 
 #[test]
+fn mcp_serve_warns_on_stderr_when_bound_beyond_loopback() {
+    let scratch = Scratch::new();
+    let mut server = Server(
+        scratch
+            .command()
+            .args(["mcp-serve", "--bind", "0.0.0.0:0"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let stderr = server.0.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if line.contains("not a loopback address") {
+                let _ = tx.send(line);
+                return;
+            }
+        }
+    });
+    let line = rx
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("no warning about a non-loopback bind on stderr");
+    assert!(line.contains("plain HTTP"), "{line}");
+}
+
+#[test]
 fn mcp_serve_refuses_strangers_and_answers_with_the_token() {
     let scratch = Scratch::new();
     let mut server = Server(

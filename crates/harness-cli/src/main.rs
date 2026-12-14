@@ -935,6 +935,20 @@ async fn voice(
     Ok(())
 }
 
+/// A warning for a bind address other machines can reach: the server speaks plain HTTP,
+/// so the bearer token and every tool call cross the network unencrypted.
+fn exposed_bind_warning(bind: &std::net::SocketAddr) -> Option<String> {
+    if bind.ip().is_loopback() {
+        return None;
+    }
+    Some(format!(
+        "warning: serving MCP on {bind}, which is not a loopback address. The server speaks \
+         plain HTTP: the bearer token and every tool call are readable by anyone on the \
+         network path, and anyone holding the token can spend this subscription. Bind to \
+         127.0.0.1 unless you put it behind TLS yourself."
+    ))
+}
+
 fn parse_autonomy(text: &str) -> Result<harness_core::autonomy::Autonomy, String> {
     harness_core::autonomy::Autonomy::parse(text)
         .ok_or_else(|| format!("`{text}` is not one of ask, review, land-safe, land-most"))
@@ -1234,7 +1248,11 @@ async fn main() -> Result<()> {
         }
 
         Command::McpServe { bind } => {
-            let server = mcp::serve_on(Arc::clone(&harness), bind.parse()?).await?;
+            let bind: std::net::SocketAddr = bind.parse()?;
+            if let Some(warning) = exposed_bind_warning(&bind) {
+                eprintln!("{warning}");
+            }
+            let server = mcp::serve_on(Arc::clone(&harness), bind).await?;
             println!("url:   {}", server.url());
             println!("token: {}", server.token);
             println!("\nmcp-config:\n{}", server.claude_mcp_config());
