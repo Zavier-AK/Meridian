@@ -1803,6 +1803,33 @@ async fn night_until_done(f: &Fixture) -> harness_core::night::NightReport {
 const INCREMENT: &str = "MOCK-SH: echo $(( $(cat score) + 1 )) > score";
 const DECREMENT: &str = "MOCK-SH: echo $(( $(cat score) - 1 )) > score";
 
+/// Two starts at once (a double click) run one night shift, not two on one project.
+#[tokio::test]
+async fn two_night_starts_at_once_run_one_night() {
+    let f = fixture().await;
+    with_score(&f, 1).await;
+    let config = night("make it bigger", Direction::Higher, None, 1);
+    let (first, second) = tokio::join!(
+        f.harness.start_night(config.clone()),
+        f.harness.start_night(config),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one starts: {first:?} / {second:?}"
+    );
+    night_until_done(&f).await;
+    let nights = f
+        .harness
+        .workspaces()
+        .harness_branches()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.contains("night-"))
+        .count();
+    assert_eq!(nights, 1, "one night branch");
+}
+
 #[tokio::test]
 async fn improvements_accumulate_on_the_night_branch_and_the_checkout_is_untouched() {
     let f = fixture().await;
@@ -2034,6 +2061,92 @@ async fn a_change_sent_back_gets_another_pass_on_the_same_branch() {
     // Landed work isn't revised in place.
     assert!(f.harness.revise(&record.id, "more", &[]).await.is_err());
     assert_eq!(f.harness.revision_count(&record.id).await, 1);
+}
+
+/// Two sends-back at once (the person's and the head agent's, say) must not start two
+/// passes on one worktree: one goes ahead, the other is told it is still working.
+#[tokio::test]
+async fn two_sends_back_at_once_start_one_pass() {
+    let f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:a.txt:one", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+
+    let (first, second) = tokio::join!(
+        f.harness.revise(&record.id, "MOCK-SH:echo x > x.txt", &[]),
+        f.harness.revise(&record.id, "MOCK-SH:echo y > y.txt", &[]),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one pass starts: {first:?} / {second:?}"
+    );
+    assert_eq!(f.harness.revision_count(&record.id).await, 1);
+    finished(&f, &record.id).await;
+}
+
+/// A click and an automatic landing racing each other land the change once, and the
+/// landing recorded is this change's own merge.
+#[tokio::test]
+async fn landing_twice_at_once_lands_once() {
+    let mut f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:a.txt:one", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+    drain(&mut f.events);
+
+    let (first, second) = tokio::join!(
+        f.harness.approve_merge(&record.id),
+        f.harness.approve_merge(&record.id),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one lands: {first:?} / {second:?}"
+    );
+    let landed = drain(&mut f.events)
+        .into_iter()
+        .filter(|e| matches!(e, HarnessEvent::MergeLanded { .. }))
+        .count();
+    assert_eq!(landed, 1);
+    // And it can be undone, once.
+    f.harness.undo_merge(&record.id).await.unwrap();
+    assert!(!f.root.join("a.txt").exists());
+}
+
+/// Undo that can't apply cleanly leaves the person's checkout as it was and the
+/// landing still undoable later.
+#[tokio::test]
+async fn an_undo_that_conflicts_is_refused_and_leaves_the_checkout_clean() {
+    let f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:README.md:worker", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+    f.harness.approve_merge(&record.id).await.unwrap();
+
+    tokio::fs::write(f.root.join("README.md"), "person\n")
+        .await
+        .unwrap();
+    git(&f.root, &["commit", "-q", "-am", "person"]).await;
+
+    assert!(f.harness.undo_merge(&record.id).await.is_err());
+    assert_eq!(
+        tokio::fs::read_to_string(f.root.join("README.md"))
+            .await
+            .unwrap(),
+        "person\n"
+    );
+    assert_eq!(f.harness.landed_workers().await, vec![record.id.clone()]);
 }
 
 #[tokio::test]

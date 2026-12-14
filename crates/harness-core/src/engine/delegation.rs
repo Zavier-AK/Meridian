@@ -358,7 +358,7 @@ impl Harness {
                 _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
                 // A CLI that hangs would otherwise hold its slot, and its worktree, for
                 // good. Dropping the future kills it, as a stop does.
-                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins.saturating_mul(60))) => {
                     Ok(timed_out_outcome(timeout_mins))
                 }
             }

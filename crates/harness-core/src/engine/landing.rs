@@ -21,16 +21,28 @@ impl Harness {
     /// Land a proposed merge and say so. It stays proposed if the merge fails — a
     /// conflict must leave it reviewable, not silently drop it.
     pub(super) async fn land(&self, worker_id: &str, automatic: bool) -> Result<String> {
+        // Taken off the list before merging, not after: a click and an automatic landing
+        // racing each other must not both merge. Put back if the merge fails.
         let branch = self
             .pending_merges
-            .read()
+            .write()
             .await
-            .get(worker_id)
-            .cloned()
+            .remove(worker_id)
             .with_context(|| format!("no merge pending for `{worker_id}`"))?;
 
-        let commit = self.workspaces.merge(&branch).await?;
-        self.pending_merges.write().await.remove(worker_id);
+        let commit = match self.workspaces.merge(&branch).await {
+            Ok(commit) => commit,
+            Err(err) => {
+                if !self.discarded.read().await.contains(worker_id) {
+                    self.pending_merges
+                        .write()
+                        .await
+                        .entry(worker_id.to_string())
+                        .or_insert(branch);
+                }
+                return Err(err);
+            }
+        };
         let risk = match self.verification(worker_id).await {
             Some(VerificationState::Done { report }) => Some(report.risk),
             _ => None,
