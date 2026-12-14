@@ -35,6 +35,10 @@ pub struct StepInput {
     /// Steps that must have landed before this one starts.
     #[serde(default)]
     pub depends_on: Vec<String>,
+    /// How hard its change is checked: `quick` for small, low-stakes edits, `thorough`
+    /// for ones where a mistake is expensive. Left out, the change decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigor: Option<crate::rigor::Rigor>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -260,6 +264,7 @@ mod tests {
             task: "do it".into(),
             context_files: Vec::new(),
             depends_on: deps.iter().map(|d| d.to_string()).collect(),
+            rigor: None,
         }
     }
 

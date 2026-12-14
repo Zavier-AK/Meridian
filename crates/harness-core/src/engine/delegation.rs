@@ -12,6 +12,18 @@ impl Harness {
         task: &str,
         context_files: Vec<String>,
     ) -> Result<String> {
+        self.queue_for_approval_with(requested_role, task, context_files, None)
+            .await
+    }
+
+    /// [`Harness::queue_for_approval`], with the checking level asked for.
+    pub async fn queue_for_approval_with(
+        &self,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+        rigor: Option<crate::rigor::Rigor>,
+    ) -> Result<String> {
         let role_name = self.resolve_role(requested_role).await?;
         self.registry.read().await.get(&role_name)?;
         let worker_id = format!("w-{}", Uuid::new_v4().simple());
@@ -21,6 +33,7 @@ impl Harness {
                 role: role_name.clone(),
                 task: task.to_string(),
                 context_files,
+                rigor,
             },
         );
         self.upsert(WorkerRecord {
@@ -62,6 +75,13 @@ impl Harness {
             .filter(|task| !task.is_empty())
             .unwrap_or(pending.task);
         self.approved.write().await.insert(worker_id.to_string());
+        let task = match pending.rigor {
+            Some(rigor) => {
+                self.set_rigor(worker_id, rigor).await;
+                with_rigor_note(&task, rigor)
+            }
+            None => task,
+        };
         self.record(HarnessEvent::DelegationApproved {
             worker_id: worker_id.to_string(),
         })
@@ -189,9 +209,37 @@ impl Harness {
         task: &str,
         context_files: Vec<String>,
     ) -> Result<WorkerRecord> {
-        let worker_id = format!("w-{}", Uuid::new_v4().simple());
-        self.run_worker(worker_id, requested_role, task, context_files, None, false)
+        self.delegate_with(requested_role, task, context_files, None)
             .await
+    }
+
+    /// [`Harness::delegate`], with the checking level asked for. See [`crate::rigor`].
+    pub async fn delegate_with(
+        self: &Arc<Self>,
+        requested_role: &str,
+        task: &str,
+        context_files: Vec<String>,
+        rigor: Option<crate::rigor::Rigor>,
+    ) -> Result<WorkerRecord> {
+        let worker_id = format!("w-{}", Uuid::new_v4().simple());
+        let task = match rigor {
+            Some(rigor) => {
+                self.set_rigor(&worker_id, rigor).await;
+                with_rigor_note(task, rigor)
+            }
+            None => task.to_string(),
+        };
+        self.run_worker(worker_id, requested_role, &task, context_files, None, false)
+            .await
+    }
+
+    /// Ask for a checking level for a worker's change. Its next verification uses it,
+    /// raised if the change itself calls for more.
+    pub async fn set_rigor(&self, worker_id: &str, rigor: crate::rigor::Rigor) {
+        self.rigors
+            .write()
+            .await
+            .insert(worker_id.to_string(), rigor);
     }
 
     /// [`Harness::delegate`], under an id chosen beforehand — the one an approved
@@ -650,6 +698,18 @@ impl Harness {
         task: &str,
         context_files: Vec<String>,
     ) -> Result<String> {
+        self.delegate_async_with(role, task, context_files, None)
+            .await
+    }
+
+    /// [`Harness::delegate_async`], with the checking level asked for.
+    pub async fn delegate_async_with(
+        self: &Arc<Self>,
+        role: &str,
+        task: &str,
+        context_files: Vec<String>,
+        rigor: Option<crate::rigor::Rigor>,
+    ) -> Result<String> {
         // Validate before detaching, so a bad role name is an error the orchestrator sees
         // now rather than a worker that mysteriously fails later.
         let resolved = self.resolve_role(role).await?;
@@ -659,6 +719,14 @@ impl Harness {
         // One id from start to finish: the one returned here is the one the worker runs
         // under, so `check_workers`, the rail and the merge gate all agree on it.
         let worker_id = format!("w-{}", Uuid::new_v4().simple());
+        let task = match rigor {
+            Some(rigor) => {
+                self.set_rigor(&worker_id, rigor).await;
+                with_rigor_note(task, rigor)
+            }
+            None => task.to_string(),
+        };
+        let task = task.as_str();
         self.upsert(WorkerRecord {
             id: worker_id.clone(),
             role: resolved.clone(),
@@ -686,5 +754,13 @@ impl Harness {
         });
 
         Ok(worker_id)
+    }
+}
+
+/// A task with what its checking level asks of the worker, when it asks anything.
+pub(super) fn with_rigor_note(task: &str, rigor: crate::rigor::Rigor) -> String {
+    match rigor.worker_note() {
+        Some(note) => format!("{}\n\n{note}", task.trim_end()),
+        None => task.to_string(),
     }
 }

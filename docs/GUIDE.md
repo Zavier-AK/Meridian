@@ -345,8 +345,26 @@ commands it must pass. It's checked again from scratch when it's done. That happ
 `[verify] fix_rounds` times (2 unless you set it, at most 5; also in Settings › Checks),
 and only then does the change reach you, with "sent back 2 times automatically and still
 failing" at the top of its reasons if it never got there. A reviewer's medium worries and
-the free signals are left to you, since chasing taste never ends. Under **Ask**, nothing
+the free signals are left to you, since chasing taste never ends. If the fixes balloon the
+change (three times its first size and 400 lines more), the rounds stop there and say so:
+fixes that pile on code usually mean the approach needs your eye. Under **Ask**, nothing
 goes back on its own.
+
+**How hard a change is checked depends on the change.** Each one gets a level:
+
+- **Quick** for prose-only changes (Markdown and text, under 250 lines) or when the head
+  agent delegated with `rigor: quick`. The reviewer is skipped when your commands will run
+  anyway (with no commands it still runs, so nothing goes unchecked), and failures go back
+  at most once.
+- **Standard** for everything else: `[verify]` as written.
+- **Thorough** for anything that touches sensitive paths or is very large, whatever was
+  asked, or when the head agent delegated with `rigor: thorough` (plan steps take it too).
+  The second reviewer always looks, a reviewer's medium worries are sent back as well as
+  serious ones, and the worker gets at least 3 fix rounds. A worker told up front is asked
+  to test its change and review its own diff before finishing.
+
+The level shows on the card beside the risk badge when it isn't standard, with why on
+hover.
 
 The card leads with a **low / medium / high** badge and the reasons for it. **A change
 nothing actually checked is marked *unverified*, never low risk.** The same summary

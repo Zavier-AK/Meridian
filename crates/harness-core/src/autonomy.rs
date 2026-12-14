@@ -143,6 +143,8 @@ mod tests {
             verified,
             reasons: Vec::new(),
             checks,
+            rigor: None,
+            rigor_reason: None,
         }
     }
 

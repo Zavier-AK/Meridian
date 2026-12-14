@@ -361,13 +361,15 @@ impl Harness {
     fn start_step(self: &Arc<Self>, worker_id: String, step: crate::plan::StepInput) {
         let harness = Arc::clone(self);
         tokio::spawn(async move {
+            let task = match step.rigor {
+                Some(rigor) => {
+                    harness.set_rigor(&worker_id, rigor).await;
+                    super::delegation::with_rigor_note(&step.task, rigor)
+                }
+                None => step.task.clone(),
+            };
             match harness
-                .run_delegation(
-                    worker_id.clone(),
-                    &step.role,
-                    &step.task,
-                    step.context_files,
-                )
+                .run_delegation(worker_id.clone(), &step.role, &task, step.context_files)
                 .await
             {
                 // A finished step that changed something proposes itself (`run_worker`).

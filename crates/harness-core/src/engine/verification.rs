@@ -185,17 +185,22 @@ impl Harness {
                 total_lines: 0,
             });
 
-        self.push_check(
-            &worker_id,
-            v::signals_check(&v::signals(&diff, &patch.text)),
-        )
-        .await;
+        let signals = v::signals(&diff, &patch.text);
+        self.push_check(&worker_id, v::signals_check(&signals))
+            .await;
+
+        // How hard to look: what was asked for, raised to what the change calls for.
+        let requested = self.rigors.read().await.get(&worker_id).copied();
+        let (rigor, rigor_reason) = crate::rigor::decide(requested, &diff, &signals);
+        use crate::rigor::Rigor;
+        // A quick change's review is skipped only when the commands still check it.
+        let skip_review = rigor == Rigor::Quick && !config.commands.is_empty();
 
         // Only pay for a checkout (and its setup, e.g. `npm ci`) when something will use it.
         // It is the branch merged with the checkout as it is now: what would land, not
         // what the worker saw when it started.
         let mut base: Option<String> = None;
-        let checkout = if config.commands.is_empty() && config.reviewer.is_none() {
+        let checkout = if config.commands.is_empty() && (config.reviewer.is_none() || skip_review) {
             None
         } else {
             match self.workspaces.checkout_merged(&worker_id, &branch).await {
@@ -279,16 +284,39 @@ impl Harness {
             has_checkout: checkout.is_some(),
         };
         let mut previous: Option<v::Risk> = None;
-        for (index, name) in config
-            .reviewer
-            .iter()
-            .chain(config.escalate_to.iter())
-            .enumerate()
-        {
-            // The second reviewer is the escalation: only when the first found something,
-            // and never the same role twice.
+        if skip_review && config.reviewer.is_some() {
+            self.push_check(
+                &worker_id,
+                Check {
+                    kind: CheckKind::Review,
+                    name: "Review".into(),
+                    status: CheckStatus::Skipped,
+                    summary: format!(
+                        "skipped: a quick change ({rigor_reason}), and the commands check it"
+                    ),
+                    output: None,
+                    risk: None,
+                    findings: Vec::new(),
+                    reviewer: None,
+                },
+            )
+            .await;
+        }
+        let reviewers: Vec<&String> = if skip_review {
+            Vec::new()
+        } else {
+            config
+                .reviewer
+                .iter()
+                .chain(config.escalate_to.iter())
+                .collect()
+        };
+        for (index, name) in reviewers.into_iter().enumerate() {
+            // The second reviewer is the escalation: only when the first found something
+            // (always, for a thorough change), and never the same role twice.
+            let worried = previous.is_some_and(|risk| risk >= v::Risk::Medium);
             if index > 0
-                && (previous.is_none_or(|risk| risk < v::Risk::Medium)
+                && ((!worried && rigor != Rigor::Thorough)
                     || config.reviewer.as_deref() == Some(name.as_str()))
             {
                 break;
@@ -361,6 +389,8 @@ impl Harness {
             _ => Vec::new(),
         };
         let mut report = v::assess(checks);
+        report.rigor = Some(rigor);
+        report.rigor_reason = Some(rigor_reason);
         // Failed in a way the worker can fix: it goes back before anyone has to look.
         let fix = self.plan_auto_fix(&worker_id, &mut report).await;
         self.verifications.write().await.insert(
