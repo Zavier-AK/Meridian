@@ -689,7 +689,7 @@ impl Orchestrator {
     /// The held notices, as one block, emptied. Any not yet in the chat go there now;
     /// `starts_turn` when no other message announced the turn they start.
     async fn take_held(&mut self, starts_turn: bool) -> String {
-        let held: Vec<Held> = self.held.drain(..).collect();
+        let held: Vec<Held> = std::mem::take(&mut self.held);
         let unshown: Vec<&str> = held
             .iter()
             .filter(|h| !h.shown)
