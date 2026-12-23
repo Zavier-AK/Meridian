@@ -15,6 +15,8 @@ use harness_core::roles::RoleRegistry;
 use harness_core::store::Store;
 use std::path::PathBuf;
 use std::sync::{Arc, Weak};
+
+mod eval;
 use tokio::sync::mpsc::UnboundedReceiver;
 
 /// How long a single orchestrator turn may run before the driver gives up on it.
@@ -215,9 +217,14 @@ enum Command {
         about: String,
     },
 
+    /// Score the harness on the frozen task set in `evals/tasks`: each task is run in a
+    /// scratch repository, several times, and checked. See `evals/README.md`.
+    Eval(eval::EvalArgs),
+
     /// Token totals for the rolling window that governs a subscription.
     Usage {
-        #[arg(long, default_value = "5")]
+        /// The window, in hours: from one hour to a year.
+        #[arg(long, default_value = "5", value_parser = clap::value_parser!(i64).range(1..=24 * 366))]
         hours: i64,
     },
 }
@@ -560,18 +567,28 @@ async fn drain(renderer: tokio::task::JoinHandle<()>) {
 }
 
 async fn build_harness(cli: &Cli, events: harness_core::agents::EventSink) -> Result<Arc<Harness>> {
+    build_harness_in(cli, &cli.project, cli.db.as_deref(), events).await
+}
+
+/// [`build_harness`] for another project and database than the command line's: the
+/// eval runner makes one per run, each in a scratch repository with its own store.
+async fn build_harness_in(
+    cli: &Cli,
+    project: &std::path::Path,
+    db: Option<&std::path::Path>,
+    events: harness_core::agents::EventSink,
+) -> Result<Arc<Harness>> {
     let registry = RoleRegistry::load(&cli.roles)
         .with_context(|| format!("loading roles from {}", cli.roles.display()))?;
 
-    let store = match &cli.db {
+    let store = match db {
         Some(path) => Store::open(path)?,
         None => Store::in_memory()?,
     };
 
-    let project = cli
-        .project
+    let project = project
         .canonicalize()
-        .unwrap_or_else(|_| cli.project.clone());
+        .unwrap_or_else(|_| project.to_path_buf());
     let session_id = format!("s-{}", uuid_like());
     store.create_session(&session_id, None, &project.display().to_string())?;
 
@@ -920,6 +937,20 @@ async fn voice(
     Ok(())
 }
 
+/// A warning for a bind address other machines can reach: the server speaks plain HTTP,
+/// so the bearer token and every tool call cross the network unencrypted.
+fn exposed_bind_warning(bind: &std::net::SocketAddr) -> Option<String> {
+    if bind.ip().is_loopback() {
+        return None;
+    }
+    Some(format!(
+        "warning: serving MCP on {bind}, which is not a loopback address. The server speaks \
+         plain HTTP: the bearer token and every tool call are readable by anyone on the \
+         network path, and anyone holding the token can spend this subscription. Bind to \
+         127.0.0.1 unless you put it behind TLS yourself."
+    ))
+}
+
 fn parse_autonomy(text: &str) -> Result<harness_core::autonomy::Autonomy, String> {
     harness_core::autonomy::Autonomy::parse(text)
         .ok_or_else(|| format!("`{text}` is not one of ask, review, land-safe, land-most"))
@@ -988,11 +1019,23 @@ async fn main() -> Result<()> {
         return voice(words.as_deref(), *eval, *laya, *threshold, sidecar.clone()).await;
     }
 
+    // Each run builds its own harness, in its own scratch repository.
+    if let Command::Eval(args) = &cli.command {
+        return eval::run(&cli, args).await;
+    }
+
+    // Refused before a harness (and a session in the database) is made for nothing.
+    if let Command::Night { tasks, metric, .. } = &cli.command {
+        if tasks.is_empty() && metric.is_none() {
+            anyhow::bail!("give tasks (--task …) or a score command (--metric …)");
+        }
+    }
+
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let harness = build_harness(&cli, tx).await?;
 
     match &cli.command {
-        Command::Hook { .. } | Command::Voice { .. } => {
+        Command::Hook { .. } | Command::Voice { .. } | Command::Eval(_) => {
             unreachable!("handled before the harness is built")
         }
 
@@ -1112,6 +1155,18 @@ async fn main() -> Result<()> {
             use base64::Engine as _;
             let mut attached = Vec::new();
             for path in images {
+                // Checked before reading, so a wrong path to a huge file fails at once
+                // rather than after loading it all.
+                let size = std::fs::metadata(path)
+                    .with_context(|| format!("reading {}", path.display()))?
+                    .len();
+                if size > harness_core::attachments::MAX_BYTES as u64 {
+                    anyhow::bail!(
+                        "{} is {:.1} MB; an attached image is at most 5 MB",
+                        path.display(),
+                        size as f64 / 1_048_576.0
+                    );
+                }
                 let bytes =
                     std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
                 attached.push(harness_core::attachments::ImageInput {
@@ -1195,7 +1250,11 @@ async fn main() -> Result<()> {
         }
 
         Command::McpServe { bind } => {
-            let server = mcp::serve_on(Arc::clone(&harness), bind.parse()?).await?;
+            let bind: std::net::SocketAddr = bind.parse()?;
+            if let Some(warning) = exposed_bind_warning(&bind) {
+                eprintln!("{warning}");
+            }
+            let server = mcp::serve_on(Arc::clone(&harness), bind).await?;
             println!("url:   {}", server.url());
             println!("token: {}", server.token);
             println!("\nmcp-config:\n{}", server.claude_mcp_config());
@@ -1224,9 +1283,6 @@ async fn main() -> Result<()> {
         } => {
             use harness_core::night::{Direction, NightConfig, NightMode, NightStatus};
             let renderer = spawn_renderer(rx, Arc::downgrade(&harness), None, false);
-            if tasks.is_empty() && metric.is_none() {
-                anyhow::bail!("give tasks (--task …) or a score command (--metric …)");
-            }
             harness
                 .start_night(NightConfig {
                     mode: if tasks.is_empty() {

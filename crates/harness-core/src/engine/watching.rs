@@ -5,6 +5,9 @@ use super::*;
 use crate::watch::{self, Action, Finding, FindingState, WatchConfig, WatchState};
 use serde::Serialize;
 
+/// What a finding's summary gains when its message couldn't reach the head agent.
+const NOT_DELIVERED: &str = " · not delivered: ";
+
 /// What a pass, or a Start, needs the caller to do: a message for the head agent, which
 /// the engine doesn't own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,7 +82,7 @@ impl Harness {
                 .map(|(schedule, id)| watch::schedule_finding(schedule, id, now))
                 .collect();
 
-        let due = force || now - state.last_poll >= config.interval_mins as i64 * 60;
+        let due = force || watch::github_due(&config, &state, now);
         if due {
             let look = watch::look_at_github(&root, &config, &state, now).await;
             state.last_poll = now;
@@ -167,6 +170,9 @@ impl Harness {
             match outcome {
                 Ok(hits) => {
                     state.agent_notes.remove(&name);
+                    // The next look picks up from this one's start. A look that failed
+                    // leaves this alone, so its window is looked at again next time.
+                    state.agent_since.insert(name.clone(), now);
                     found.extend(
                         hits.iter()
                             .map(|hit| watch::agent_finding(&agent, hit, now))
@@ -192,6 +198,11 @@ impl Harness {
     ) {
         let ask_everything = self.autonomy().await == crate::autonomy::Autonomy::Ask;
         for mut finding in found {
+            // Found twice in one pass (a watcher that reported an item twice, two
+            // schedules given one name by hand): one finding, started once.
+            if state.has_seen(&finding.id) {
+                continue;
+            }
             if finding.auto && !ask_everything {
                 match self.start_action(&finding).await {
                     Ok(Started::Worker(id)) => {
@@ -322,6 +333,10 @@ impl Harness {
 
     /// Put a started finding back to waiting: its message couldn't reach the head agent
     /// (suspended, say), so it shouldn't look done.
+    ///
+    /// Only a message for the head agent is put back. One handed to a worker has its work
+    /// under way, and back in the inbox it could be started a second time; one dismissed
+    /// was the person's decision, and must not reappear.
     pub async fn reopen_finding(&self, id: &str, why: &str) -> Result<()> {
         let _pass = self.watch_pass.lock().await;
         let root = self.watch_root();
@@ -329,8 +344,16 @@ impl Harness {
         let finding = state
             .get_mut(id)
             .with_context(|| format!("no finding `{id}`"))?;
+        if finding.state != (FindingState::Started { worker_id: None }) {
+            bail!("only a message that didn't reach the head agent goes back to waiting");
+        }
         finding.state = FindingState::Waiting;
-        finding.summary = format!("{} · {why}", finding.summary);
+        // Said once, and replaced by the newest reason, however often it comes back.
+        let base = match finding.summary.find(NOT_DELIVERED) {
+            Some(at) => &finding.summary[..at],
+            None => &finding.summary,
+        };
+        finding.summary = format!("{base}{NOT_DELIVERED}{why}");
         let finding = finding.clone();
         state.save(&root)?;
         self.record(HarnessEvent::WatchUpdated { finding }).await;

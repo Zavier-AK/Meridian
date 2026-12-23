@@ -191,10 +191,31 @@ export default function PlanBoard({ plan, roles, workers, onRun, onFeedback, onD
         <div>
           <h2>{plan.title}</h2>
           <p className="muted">
-            {plan.status === "running" ? "Running" : plan.status === "finished" ? "Finished" : "Stopped"} ·{" "}
+            {plan.status === "running"
+              ? "Running"
+              : plan.status === "paused"
+                ? "Paused — Meridian closed while it ran"
+                : plan.status === "finished"
+                  ? "Finished"
+                  : "Stopped"}{" "}
+            ·{" "}
             {plan.steps.filter((s) => s.state === "landed").length} of {plan.steps.length} landed
           </p>
         </div>
+        {plan.status === "paused" && (
+          <div className="actions">
+            <button className="ghost" onClick={onDiscard} title="Steps not yet started will not start">
+              Drop plan
+            </button>
+            <button
+              className="primary"
+              onClick={() => onRun(plan.steps.map(inputOf))}
+              title="Carry on where it stopped: what landed stays landed, the rest starts as its turn comes"
+            >
+              Resume plan
+            </button>
+          </div>
+        )}
         {plan.status === "running" && (
           <button className="ghost" onClick={onDiscard} title="Steps not yet started will not start">
             Stop plan
@@ -214,7 +235,9 @@ export default function PlanBoard({ plan, roles, workers, onRun, onFeedback, onD
                 const worker = step.worker_id ? workers[step.worker_id] : undefined;
                 const verification = worker?.verification;
                 const retryable =
-                  step.state === "failed" && onRetry && (plan.status === "running" || plan.status === "finished");
+                  step.state === "failed" &&
+                  onRetry &&
+                  (plan.status === "running" || plan.status === "paused" || plan.status === "finished");
                 return (
                   <div key={step.id} className="lane-card-wrap">
                     <button

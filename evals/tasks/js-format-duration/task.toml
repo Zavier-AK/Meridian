@@ -1,0 +1,9 @@
+id = "js-format-duration"
+title = "Zero-pad seconds in formatDuration"
+difficulty = "easy"
+time_limit_secs = 600
+tags = ["javascript", "bugfix"]
+prompt = """
+formatDuration(65) in duration.js returns "1:5" but it should return "1:05", and \
+formatDuration(3600) should be "1:00:00". Fix it so `node test.js` passes.
+"""

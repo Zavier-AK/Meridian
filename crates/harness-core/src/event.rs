@@ -207,6 +207,22 @@ pub enum HarnessEvent {
     WatchUpdated {
         finding: crate::watch::Finding,
     },
+    /// Approved work waiting for a free slot (or a usage window) before it starts. Nothing
+    /// is on disk for it yet, so this is what brings it back if Meridian closes first:
+    /// a queued worker with no later start, finish or stop is queued again on reopening.
+    WorkerQueued {
+        worker_id: String,
+        role: String,
+        task: String,
+        #[serde(default)]
+        context_files: Vec<String>,
+        /// The plan and step it runs, when it is a plan's step. A plan's steps come back
+        /// with their plan, not as loose workers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<String>,
+    },
     /// A worker held back until its provider's usage window resets.
     WorkerHeld {
         worker_id: String,
@@ -476,6 +492,7 @@ impl HarnessEvent {
             | Self::MergeRequested { worker_id, .. }
             | Self::DelegationRequested { worker_id, .. }
             | Self::DelegationApproved { worker_id }
+            | Self::WorkerQueued { worker_id, .. }
             | Self::WorkerHeld { worker_id, .. }
             | Self::DelegationDeclined { worker_id, .. }
             | Self::MergeLanded { worker_id, .. }

@@ -918,6 +918,17 @@ fn random_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Compare two secrets without returning early at the first differing byte, so the time
+/// a refusal takes says nothing about how much of the token was right. The length is not
+/// hidden; the expected token's length is fixed and public anyway.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let diff = a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y));
+    std::hint::black_box(diff) == 0
+}
+
 /// Start the MCP server on an ephemeral loopback port.
 pub async fn serve(harness: Arc<Harness>) -> Result<McpServer> {
     serve_on(harness, "127.0.0.1:0".parse().unwrap()).await
@@ -966,7 +977,7 @@ where
 
                     // Anything that reaches this port can spend the subscription, so an
                     // unauthenticated request is refused rather than merely logged.
-                    if presented != expected {
+                    if !constant_time_eq(presented.as_bytes(), expected.as_bytes()) {
                         return axum::http::Response::builder()
                             .status(axum::http::StatusCode::UNAUTHORIZED)
                             .body(axum::body::Body::from("unauthorized"))
@@ -1007,6 +1018,15 @@ mod tests {
     use super::*;
     use crate::engine::WorkerRecord;
     use crate::event::{Usage, WorkerStatus};
+
+    #[test]
+    fn tokens_compare_equal_only_when_identical() {
+        assert!(constant_time_eq(b"Bearer abc", b"Bearer abc"));
+        assert!(!constant_time_eq(b"Bearer abd", b"Bearer abc"));
+        assert!(!constant_time_eq(b"Bearer ab", b"Bearer abc"));
+        assert!(!constant_time_eq(b"", b"Bearer abc"));
+        assert!(constant_time_eq(b"", b""));
+    }
 
     #[test]
     fn long_reports_are_cut_at_a_character_and_say_so() {

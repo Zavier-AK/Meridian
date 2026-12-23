@@ -1,0 +1,11 @@
+id = "py-add-slugify"
+title = "Add slugify() with tests"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["python", "feature", "tests"]
+prompt = """
+Add a function `slugify(text)` to textutil.py: lowercase, ASCII letters and digits \
+kept, every run of other characters becomes a single "-", no leading or trailing "-". \
+So slugify("Hello, World!") == "hello-world" and slugify("  a--b  ") == "a-b". Add \
+unit tests for it in test_textutil.py and keep the existing tests passing.
+"""

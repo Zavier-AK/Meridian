@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import FleetSetup from "./FleetSetup";
 import ChecksPanel from "./ChecksPanel";
 import type { DetectedBackend, FleetInspection, Role } from "./types";
@@ -25,18 +25,21 @@ export default function BuildModels({ projectRoot, backends, onRolesChanged }: P
 
   useEffect(() => {
     let cancelled = false;
+    // Another project: its fleet, not the last one's, is what Save may change.
+    setInspection(null);
+    setError(null);
     const load = () =>
       invoke<FleetInspection>("inspect_fleet", { projectRoot, rolesPath: null })
         .then((found) => !cancelled && setInspection(found))
         .catch((err) => !cancelled && setError(String(err)));
     void load();
     // A role moved by voice while Settings is open.
-    const off = listen<string>("harness://changed", ({ payload }) => {
+    const off = subscribe<string>("harness://changed", ({ payload }) => {
       if (payload === "roles") void load();
     });
     return () => {
       cancelled = true;
-      void off.then((f) => f());
+      off();
     };
   }, [projectRoot]);
 
@@ -74,8 +77,9 @@ export default function BuildModels({ projectRoot, backends, onRolesChanged }: P
       </ul>
       {error && <p className="error">{error}</p>}
       {!inspection && !error && <p className="muted">Checking what is installed…</p>}
-      {inspection && <FleetSetup projectRoot={projectRoot} inspection={inspection} onSaved={saved} />}
-      <ChecksPanel projectRoot={projectRoot} />
+      {inspection && <FleetSetup key={projectRoot} projectRoot={projectRoot} inspection={inspection} onSaved={saved} />}
+      {/* One per project: a draft loaded for one project must never be saved to another. */}
+      <ChecksPanel key={projectRoot} projectRoot={projectRoot} />
     </>
   );
 }

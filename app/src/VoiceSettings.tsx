@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { listen } from "@tauri-apps/api/event";
+import { subscribe } from "./tauriEvents";
 import type { Interpretation, VoiceProgress, VoiceSettings, VoiceStatus, WhisperSize } from "./types";
 import { speak } from "./voice";
 
@@ -81,10 +81,9 @@ export default function VoiceSettingsPanel({ value, onChange }: Props) {
 
   useEffect(() => {
     void refresh();
-    const off = listen<VoiceProgress>("voice://progress", ({ payload }) =>
+    return subscribe<VoiceProgress>("voice://progress", ({ payload }) =>
       setProgress((prev) => ({ ...prev, [payload.what]: payload })),
     );
-    return () => void off.then((f) => f());
   }, []);
 
   async function prepare(what: "whisper" | "laya" | "speech") {

@@ -96,14 +96,32 @@ struct Stored {
     level: Autonomy,
 }
 
-/// The project's level. Missing or unreadable means `Review` — today's behaviour, and
-/// never more autonomy than the person asked for.
+/// The project's level. A missing file means `Review`, today's behaviour. A file that is
+/// there but cannot be read or parsed means `Ask`: the person may have chosen `Ask`, and a
+/// broken file must never grant more autonomy than they asked for.
 pub fn load(project: &Path) -> Autonomy {
-    std::fs::read_to_string(path(project))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-        .map(|stored| stored.level)
-        .unwrap_or_default()
+    let file = path(project);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Autonomy::default(),
+        Err(error) => {
+            tracing::warn!(
+                "could not read {}: {error}; treating autonomy as ask",
+                file.display()
+            );
+            return Autonomy::Ask;
+        }
+    };
+    match serde_json::from_str::<Stored>(&text) {
+        Ok(stored) => stored.level,
+        Err(error) => {
+            tracing::warn!(
+                "could not parse {}: {error}; treating autonomy as ask",
+                file.display()
+            );
+            Autonomy::Ask
+        }
+    }
 }
 
 pub fn save(project: &Path, level: Autonomy) -> std::io::Result<()> {
@@ -179,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn the_level_is_saved_per_project_and_defaults_to_review() {
+    fn the_level_is_saved_per_project_defaults_to_review_and_a_broken_file_means_ask() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(load(dir.path()), Autonomy::Review);
         save(dir.path(), Autonomy::Ask).unwrap();
@@ -187,8 +205,17 @@ mod tests {
         std::fs::write(dir.path().join(FILE), "not json").unwrap();
         assert_eq!(
             load(dir.path()),
-            Autonomy::Review,
-            "a broken file never grants autonomy"
+            Autonomy::Ask,
+            "a broken file falls back to the most cautious level"
+        );
+        std::fs::write(dir.path().join(FILE), r#"{"level":"land_most"#).unwrap();
+        assert_eq!(load(dir.path()), Autonomy::Ask, "a truncated file too");
+        std::fs::remove_file(dir.path().join(FILE)).unwrap();
+        std::fs::create_dir(dir.path().join(FILE)).unwrap();
+        assert_eq!(
+            load(dir.path()),
+            Autonomy::Ask,
+            "an unreadable path is not a missing file"
         );
     }
 

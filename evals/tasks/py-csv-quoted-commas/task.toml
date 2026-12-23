@@ -1,0 +1,11 @@
+id = "py-csv-quoted-commas"
+title = "Bug report: names with commas split into two columns"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["python", "bugfix", "debugging"]
+prompt = """
+Customer report: in exports from `python3 export.py customers.csv`, a customer named \
+"Smith, Jane" ends up split across two columns and every column after it shifts. \
+Find the cause and fix it (both reading and writing should handle quoting), and add \
+a regression test.
+"""

@@ -81,6 +81,14 @@ Everything here passed CI (format, clippy and tests for the engine and the Tauri
 plus the frontend's typecheck and build) and was rendered headlessly where it has a UI.
 None of it has been used in the real macOS window yet unless it says so.
 
+- **Hardening pass and behaviour evals (14 Dec).** About 70 bugs fixed across the engine,
+  watchers, routing, persistence, the Tauri shell, the CLI and the frontend, with tests for
+  each. New suites: a Vitest frontend suite (none before), CLI integration tests (none
+  before), `tests/regressions.rs` (one test per failure class from Infinitary's issue
+  #1017), and a behaviour eval suite in `evals/` run by `harness-cli eval` (16 tasks,
+  3 seeds by default). The evals' runner is tested offline against a stand-in `claude`;
+  **no real-model baseline exists yet**, and it has to come from the Mac. CI now also runs
+  the frontend tests and the engine on macOS.
 - **Night shift, review-driven.** The default night is now *Work through tasks*: a list
   of tasks, each built on the night's branch on top of the ones that passed, then checked
   by `[verify]` commands and a reviewer (a different role from the one working). Findings

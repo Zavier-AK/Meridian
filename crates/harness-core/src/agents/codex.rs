@@ -49,8 +49,99 @@ fn build_args(role: &Role, prompt: &str) -> Vec<String> {
         args.push(format!("{key}={value}"));
     }
 
-    args.push(prompt.to_string());
+    args.push(super::positional(prompt));
     args
+}
+
+/// Usage as Codex counts it, where `input_tokens` already includes the cached ones,
+/// split into the uncached and cached parts this engine keeps apart.
+fn codex_usage(body: &Value) -> Usage {
+    let count = |field: &str| body.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let input = count("input_tokens");
+    let cached = count("cached_input_tokens").min(input);
+    Usage {
+        input_tokens: input - cached,
+        output_tokens: count("output_tokens"),
+        cache_read_input_tokens: cached,
+        ..Default::default()
+    }
+}
+
+/// The `thread` / `turn` / `item` events of current `codex exec --json`.
+fn parse_item_event(run_id: &str, kind: &str, value: &Value, events: &mut Vec<HarnessEvent>) {
+    let text = |v: &Value, field: &str| {
+        v.get(field)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    match kind {
+        "thread.started" => events.push(HarnessEvent::SessionStarted {
+            run_id: run_id.to_string(),
+            backend_session_id: value
+                .get("thread_id")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            provider: Some("codex".into()),
+            model: None,
+            tools: Vec::new(),
+            mcp_servers: Vec::new(),
+            mcp_failed: Vec::new(),
+        }),
+        "turn.completed" => events.push(HarnessEvent::RunFinished {
+            run_id: run_id.to_string(),
+            text: String::new(),
+            usage: value.get("usage").map(codex_usage).unwrap_or_default(),
+            cost_usd: None,
+            is_error: false,
+        }),
+        "turn.failed" => events.push(HarnessEvent::Error {
+            run_id: run_id.to_string(),
+            message: value
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .unwrap_or("codex reported a failed turn")
+                .to_string(),
+        }),
+        "item.started" | "item.updated" | "item.completed" => {
+            let Some(item) = value.get("item") else {
+                return;
+            };
+            let done = kind == "item.completed";
+            let id = text(item, "id");
+            match item.get("type").and_then(Value::as_str).unwrap_or_default() {
+                "agent_message" if done => events.push(HarnessEvent::AssistantText {
+                    run_id: run_id.to_string(),
+                    text: text(item, "text"),
+                    partial: false,
+                }),
+                "reasoning" if done => events.push(HarnessEvent::Thinking {
+                    run_id: run_id.to_string(),
+                    text: text(item, "text"),
+                }),
+                "command_execution" if kind == "item.started" => {
+                    events.push(HarnessEvent::ToolCall {
+                        run_id: run_id.to_string(),
+                        tool_use_id: id,
+                        name: "Bash".into(),
+                        input: serde_json::json!({ "command": text(item, "command") }),
+                    })
+                }
+                "command_execution" if done => events.push(HarnessEvent::ToolResult {
+                    run_id: run_id.to_string(),
+                    tool_use_id: id,
+                    content: text(item, "aggregated_output"),
+                    is_error: item.get("status").and_then(Value::as_str) == Some("failed")
+                        || item
+                            .get("exit_code")
+                            .and_then(Value::as_i64)
+                            .is_some_and(|code| code != 0),
+                }),
+                _ => {}
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Map one line of `codex exec --json` output.
@@ -71,6 +162,13 @@ pub fn parse_line(run_id: &str, line: &str) -> Result<Vec<HarnessEvent>, String>
     let kind = body.get("type").and_then(Value::as_str).unwrap_or_default();
 
     let mut events = Vec::new();
+
+    if let Some(top) = value.get("type").and_then(Value::as_str) {
+        if top.starts_with("thread.") || top.starts_with("turn.") || top.starts_with("item.") {
+            parse_item_event(run_id, top, &value, &mut events);
+            return Ok(events);
+        }
+    }
 
     match kind {
         "session.created" | "session_configured" => {
@@ -177,21 +275,7 @@ pub fn parse_line(run_id: &str, line: &str) -> Result<Vec<HarnessEvent>, String>
             events.push(HarnessEvent::RunFinished {
                 run_id: run_id.to_string(),
                 text: String::new(),
-                usage: Usage {
-                    input_tokens: body
-                        .get("input_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    output_tokens: body
-                        .get("output_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    cache_read_input_tokens: body
-                        .get("cached_input_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0),
-                    ..Default::default()
-                },
+                usage: codex_usage(body),
                 // Subscription-covered; no dollar figure is reported or meaningful.
                 cost_usd: None,
                 is_error: false,
@@ -384,8 +468,11 @@ mod tests {
             HarnessEvent::RunFinished {
                 usage, cost_usd, ..
             } => {
-                assert_eq!(usage.input_tokens, 100);
+                // Codex's input count includes the cached tokens; kept apart here so
+                // they are not counted twice.
+                assert_eq!(usage.input_tokens, 80);
                 assert_eq!(usage.cache_read_input_tokens, 20);
+                assert_eq!(usage.total_input(), 100);
                 // Subscription-covered: a dollar figure here would be fiction.
                 assert_eq!(*cost_usd, None);
             }
@@ -400,5 +487,78 @@ mod tests {
             .is_empty());
         assert!(parse_line("r1", "").unwrap().is_empty());
         assert!(parse_line("r1", "{oops").is_err());
+    }
+
+    /// A whole run as current `codex exec --json` prints it.
+    #[test]
+    fn reads_the_thread_turn_item_stream() {
+        let lines = [
+            r#"{"type":"thread.started","thread_id":"0199a213-81c0-7800-8aa1-bbab2a035a53"}"#,
+            r#"{"type":"turn.started"}"#,
+            r#"{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"**Looking**"}}"#,
+            r#"{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","aggregated_output":"","exit_code":null,"status":"in_progress"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"bash -lc ls","aggregated_output":"docs\nsrc\n","exit_code":0,"status":"completed"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_2","type":"command_execution","command":"bash -lc false","aggregated_output":"","exit_code":1,"status":"failed"}}"#,
+            r#"{"type":"item.completed","item":{"id":"item_3","type":"agent_message","text":"Done."}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":24763,"cached_input_tokens":24448,"output_tokens":122}}"#,
+        ];
+        let events: Vec<HarnessEvent> = lines
+            .iter()
+            .flat_map(|l| parse_line("r1", l).unwrap())
+            .collect();
+
+        assert!(
+            matches!(&events[0], HarnessEvent::SessionStarted { backend_session_id: Some(id), .. }
+            if id == "0199a213-81c0-7800-8aa1-bbab2a035a53")
+        );
+        assert!(matches!(&events[1], HarnessEvent::Thinking { text, .. } if text == "**Looking**"));
+        assert!(
+            matches!(&events[2], HarnessEvent::ToolCall { tool_use_id, input, .. }
+            if tool_use_id == "item_1" && input["command"] == "bash -lc ls")
+        );
+        assert!(
+            matches!(&events[3], HarnessEvent::ToolResult { content, is_error: false, .. }
+            if content == "docs\nsrc\n")
+        );
+        assert!(matches!(
+            &events[4],
+            HarnessEvent::ToolResult { is_error: true, .. }
+        ));
+        assert!(
+            matches!(&events[5], HarnessEvent::AssistantText { text, partial: false, .. }
+            if text == "Done.")
+        );
+        match &events[6] {
+            HarnessEvent::RunFinished { usage, .. } => {
+                assert_eq!(usage.total_input(), 24763);
+                assert_eq!(usage.cache_read_input_tokens, 24448);
+                assert_eq!(usage.output_tokens, 122);
+            }
+            other => panic!("expected RunFinished, got {other:?}"),
+        }
+        assert_eq!(events.len(), 7);
+    }
+
+    #[test]
+    fn a_failed_turn_is_an_error() {
+        let line = r#"{"type":"turn.failed","error":{"message":"stream disconnected"}}"#;
+        assert!(matches!(&parse_line("r1", line).unwrap()[0],
+            HarnessEvent::Error { message, .. } if message == "stream disconnected"));
+        // Odd shapes are ignored rather than fatal.
+        for odd in [
+            r#"{"type":"item.completed"}"#,
+            r#"{"type":"item.completed","item":{"type":"agent_message"}}"#,
+            r#"{"type":"turn.completed","usage":{"input_tokens":5,"cached_input_tokens":9}}"#,
+            r#"{"type":"turn.failed"}"#,
+        ] {
+            assert!(parse_line("r1", odd).is_ok(), "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_that_looks_like_a_flag_is_still_the_prompt() {
+        let args = build_args(&local_role(), "--help me with the tests");
+        assert!(!args.last().unwrap().starts_with('-'));
+        assert!(args.last().unwrap().contains("--help me with the tests"));
     }
 }

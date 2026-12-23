@@ -37,7 +37,14 @@ pub(crate) fn forward_events(
                     tell_head_about_failed_checks(&app, &project, worker_id, report).await;
                 }
                 HarnessEvent::PermissionRequest { request_id, .. } => {
-                    allow_if_trusted(&app, &project, request_id).await;
+                    // On its own task: answering waits for the head agent's lock, which a
+                    // turn being sent may hold, and this loop must keep draining events
+                    // meanwhile. The answer's own event comes after this one either way.
+                    let (app, project, request_id) =
+                        (app.clone(), project.clone(), request_id.clone());
+                    tokio::spawn(async move {
+                        allow_if_trusted(&app, &project, &request_id).await;
+                    });
                 }
                 // The head agent isn't waiting on this worker — it ran in the background,
                 // or after the person approved it — so tell it how it ended. Then it never

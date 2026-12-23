@@ -289,9 +289,9 @@ pub async fn run(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcome> {
         Some(session_id) => {
             args.push("--resume".into());
             args.push(session_id.clone());
-            args.push(spec.task.clone());
+            args.push(super::positional(&spec.task));
         }
-        None => args.push(compose_prompt(spec)),
+        None => args.push(super::positional(&compose_prompt(spec))),
     }
 
     // On OpenRouter the same CLI runs against another endpoint with the person's key.

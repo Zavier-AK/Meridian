@@ -212,7 +212,7 @@ fn rate_limits_from(value: &serde_json::Value) -> Option<(i64, Vec<QuotaWindow>)
         .unwrap_or_else(now);
 
     let mut windows = Vec::new();
-    for (key, label) in [("primary", "5h"), ("secondary", "weekly")] {
+    for (key, usual) in [("primary", "5h"), ("secondary", "weekly")] {
         let Some(window) = limits.get(key) else {
             continue;
         };
@@ -225,24 +225,49 @@ fn rate_limits_from(value: &serde_json::Value) -> Option<(i64, Vec<QuotaWindow>)
 
         // Codex reports either an absolute reset time or seconds until reset, depending
         // on where in its stack the snapshot came from. Normalize to absolute.
-        let resets_at = window
-            .get("resets_at")
-            .and_then(serde_json::Value::as_i64)
-            .or_else(|| {
-                window
-                    .get("resets_in_seconds")
-                    .and_then(serde_json::Value::as_i64)
-                    .map(|secs| observed_at + secs)
-            });
+        let resets_at = window.get("resets_at").and_then(seconds).or_else(|| {
+            window
+                .get("resets_in_seconds")
+                .and_then(seconds)
+                .map(|secs| observed_at.saturating_add(secs))
+        });
+
+        // Which window is primary depends on the plan; Codex says how long it is.
+        let label = window
+            .get("window_minutes")
+            .and_then(serde_json::Value::as_u64)
+            .map(window_label)
+            .unwrap_or_else(|| usual.to_string());
 
         windows.push(QuotaWindow {
-            label: label.to_string(),
+            label,
             used_percent: used,
             resets_at,
         });
     }
 
     (!windows.is_empty()).then_some((observed_at, windows))
+}
+
+/// A whole number of seconds, written as an integer or (as some releases do) a float.
+pub(crate) fn seconds(value: &serde_json::Value) -> Option<i64> {
+    value.as_i64().or_else(|| {
+        value
+            .as_f64()
+            .filter(|f| f.is_finite() && f.abs() < 1e15)
+            .map(|f| f as i64)
+    })
+}
+
+/// What a window of `minutes` is called: the two everyone knows by name, else its length.
+fn window_label(minutes: u64) -> String {
+    match minutes {
+        300 => "5h".into(),
+        10_080 => "weekly".into(),
+        m if m > 0 && m % 1_440 == 0 => format!("{}d", m / 1_440),
+        m if m > 0 && m % 60 == 0 => format!("{}h", m / 60),
+        m => format!("{m}m"),
+    }
 }
 
 fn parse_timestamp(value: &serde_json::Value) -> Option<i64> {
@@ -478,5 +503,48 @@ mod tests {
             parse_timestamp(&serde_json::json!(1789992000)),
             Some(1789992000)
         );
+    }
+
+    /// As a current Codex writes it: an `event_msg` wrapping the token count, with each
+    /// window's length beside its share.
+    #[test]
+    fn codex_windows_are_named_by_their_length_not_their_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        write(
+            &sessions,
+            "rollout-plan.jsonl",
+            &format!(
+                r#"{{"timestamp":{},"type":"event_msg","payload":{{"type":"token_count","info":null,"rate_limits":{{"primary":{{"used_percent":3.0,"window_minutes":10080,"resets_at":1790000000.0}},"secondary":null}}}}}}"#,
+                now() - 5
+            ),
+        );
+        let quota = codex_quota_in(&sessions);
+        assert_eq!(quota.windows.len(), 1);
+        // A plan whose only window is the week: not mistaken for the five-hour one, which
+        // is the one that holds work back.
+        assert_eq!(quota.windows[0].label, "weekly");
+        // A float reset time is still a reset time.
+        assert_eq!(quota.windows[0].resets_at, Some(1790000000));
+        assert_eq!(hold_until(&quota.windows, 1, 0), None);
+    }
+
+    #[test]
+    fn odd_window_lengths_are_named_plainly() {
+        assert_eq!(window_label(300), "5h");
+        assert_eq!(window_label(10_080), "weekly");
+        assert_eq!(window_label(1_440), "1d");
+        assert_eq!(window_label(120), "2h");
+        assert_eq!(window_label(45), "45m");
+    }
+
+    #[test]
+    fn a_huge_relative_reset_does_not_overflow() {
+        let line = serde_json::json!({
+            "timestamp": i64::MAX - 1,
+            "rate_limits": {"primary": {"used_percent": 1.0, "resets_in_seconds": i64::MAX}}
+        });
+        let (_, windows) = rate_limits_from(&line).unwrap();
+        assert_eq!(windows[0].resets_at, Some(i64::MAX));
     }
 }

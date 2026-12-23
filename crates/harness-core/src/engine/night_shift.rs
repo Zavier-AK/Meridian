@@ -22,7 +22,10 @@ impl Harness {
     ) -> Result<crate::night::NightReport> {
         use crate::night::{NightReport, NightStatus};
         config.validate(&*self.registry.read().await)?;
-        if matches!(self.night.read().await.as_ref(), Some(r) if r.status == NightStatus::Running) {
+        // Checked and claimed under one lock, held until the new report is in place: two
+        // starts at once (a double click) must not both pass the check.
+        let mut night = self.night.write().await;
+        if matches!(night.as_ref(), Some(r) if r.status == NightStatus::Running) {
             bail!("a night shift is already running");
         }
         let id = Uuid::new_v4().simple().to_string()[..8].to_string();
@@ -42,6 +45,8 @@ impl Harness {
             proposed_as: None,
             tasks: Vec::new(),
         };
+        *night = Some(report.clone());
+        drop(night);
         let (stop, stopped) = tokio::sync::watch::channel(false);
         *self.night_stop.write().await = Some(stop);
         self.publish_night(report.clone()).await;

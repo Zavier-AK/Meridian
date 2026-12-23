@@ -422,6 +422,15 @@ export type Renderer = {
 };
 
 type AnyCanvas = HTMLCanvasElement | OffscreenCanvas;
+
+/**
+ * The cell height in pixels. A grain of 0, a negative one or NaN (a hand-edited
+ * settings file) would make the grid infinitely wide and throw on every frame, so it
+ * falls back to the default instead.
+ */
+export function safeGrain(grain: number): number {
+  return Number.isFinite(grain) && grain >= 4 ? grain : BACKGROUND_DEFAULTS.grain;
+}
 type AnyContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 
 export function createRenderer(canvas: AnyCanvas): Renderer {
@@ -441,8 +450,8 @@ export function createRenderer(canvas: AnyCanvas): Renderer {
   const buckets = new Map<number, number[]>();
 
   function layout() {
-    ch = settings.grain;
-    cw = Math.round(settings.grain * 0.6);
+    ch = safeGrain(settings.grain);
+    cw = Math.round(ch * 0.6);
     cols = Math.ceil(width / cw);
     rows = Math.ceil(height / ch);
     buf = new Float32Array(cols * rows);
@@ -474,6 +483,7 @@ export function createRenderer(canvas: AnyCanvas): Renderer {
       }
     },
     pointer(x, y, t) {
+      if (!width || !height) return;
       const aspect = width / height;
       pointer = { x: (x / width) * aspect, y: y / height };
       if (settings.style === "ripple" && Math.random() < 0.06) {
@@ -490,7 +500,7 @@ export function createRenderer(canvas: AnyCanvas): Renderer {
       const scene: Scene = { cols, rows, aspect: width / height, t, pointer, buf, tint };
       buf.fill(0);
       PREPARE[settings.style]?.(scene);
-      ctx.font = `${settings.grain - 1}px ui-monospace, "SF Mono", Menlo, monospace`;
+      ctx.font = `${ch - 1}px ui-monospace, "SF Mono", Menlo, monospace`;
       ctx.textBaseline = "top";
       buckets.clear();
       // With the middle kept clear, each column's brightness is scaled by how far it is
