@@ -34,6 +34,7 @@ pub mod plugins;
 pub mod publish;
 pub mod quota;
 pub mod revise;
+pub mod rigor;
 pub mod roles;
 pub mod roles_patch;
 pub mod router;
