@@ -129,6 +129,9 @@ pub struct Harness {
     /// Whether the head agent is on a turn: something was sent it and its turn hasn't
     /// finished. Its conversation is never swapped out from under a turn.
     head_busy: std::sync::atomic::AtomicBool,
+    /// Turns the current head agent process has finished, to tell its first turn (which
+    /// writes the cache by design) from later ones (which should read it).
+    head_turns: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Debug, Clone)]
@@ -215,6 +218,7 @@ impl Harness {
             directory: RwLock::new(None),
             head_context: RwLock::new(None),
             head_busy: std::sync::atomic::AtomicBool::new(false),
+            head_turns: std::sync::atomic::AtomicU64::new(0),
         }
     }
 
@@ -433,6 +437,11 @@ impl Harness {
     /// Token totals for the rolling window that actually governs a subscription.
     pub async fn usage_window(&self, seconds: i64) -> Result<Vec<crate::store::ProviderUsage>> {
         self.store.lock().await.usage_window(seconds)
+    }
+
+    /// [`crate::store::Store::usage_by_role`].
+    pub async fn usage_by_role(&self, seconds: i64) -> Result<Vec<crate::store::ProviderUsage>> {
+        self.store.lock().await.usage_by_role(seconds)
     }
 
     pub async fn session_usage(&self) -> Result<crate::store::ProviderUsage> {

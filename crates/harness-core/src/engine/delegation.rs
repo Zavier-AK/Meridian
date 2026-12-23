@@ -2,6 +2,14 @@
 
 use super::*;
 
+/// How a worker's final message should read. The head agent is told only its first
+/// line when the worker finishes, and a clipped digest when it asks, so a result that
+/// opens with the outcome and keeps to the facts is what lets the head agent act without
+/// reading the rest into its own, re-read-every-turn context.
+pub const REPORT_SHAPE: &str = "\n\nWhen you finish, end with a short report. First line: \
+the outcome in one sentence (done, blocked on what, or what needs a decision). Then, briefly: \
+files changed, checks or tests run and their result, and anything left open.";
+
 impl Harness {
     /// Hold a delegation for the person's approval instead of running it. Returns at once
     /// with the worker id: a tool call blocked on a person would time out long before most
@@ -333,6 +341,11 @@ impl Harness {
             if !given.is_empty() {
                 task_text = format!("{}\n\n{given}", task.trim_end());
             }
+        }
+
+        // The mock backend is scripted by its task text and echoes it back.
+        if role.provider != crate::roles::Provider::Mock {
+            task_text.push_str(REPORT_SHAPE);
         }
 
         let spec = WorkerSpec {

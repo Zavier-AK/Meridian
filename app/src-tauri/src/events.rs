@@ -1,7 +1,7 @@
 //! Engine events on their way to the window, and the notices the head agent gets about its workers.
 
 use crate::commands::chat::allow_if_trusted;
-use crate::commands::sessions::{head_exited, message_head, HeadMessage};
+use crate::commands::sessions::{flush_head, head_exited, message_head, HeadMessage};
 use crate::plugins;
 use crate::AppState;
 use harness_core::engine::Harness;
@@ -55,12 +55,16 @@ pub(crate) fn forward_events(
                         .map(|w| w.role)
                         .filter(|r| !r.is_empty())
                         .unwrap_or_else(|| "worker".into());
-                    tell_head(
-                        &app,
-                        &project,
-                        &worker_notice(worker_id, &role, summary, diff.as_ref(), *is_error),
-                    )
-                    .await;
+                    let notice = worker_notice(worker_id, &role, summary, diff.as_ref(), *is_error);
+                    let how = worker_urgency(diff.as_ref(), *is_error);
+                    let state = app.state::<AppState>();
+                    if let Err(error) = message_head(&state, &project, &notice, how).await {
+                        tracing::warn!("could not send the head agent a notice: {error:#}");
+                    }
+                }
+                // Its turn is over: what came in meanwhile goes now, as one message.
+                HarnessEvent::RunFinished { run_id, .. } if harness.is_head_run(run_id).await => {
+                    flush_head(&app.state::<AppState>()).await;
                 }
                 HarnessEvent::PlanFinished { title, outcome, .. } => {
                     tell_head(&app, &project, &format!(
@@ -152,6 +156,18 @@ async fn tell_head(app: &AppHandle, project: &str, notice: &str) {
     }
 }
 
+/// Whether a finished worker needs the head agent now. A change that worked is already
+/// in the person's review queue, where they will see it; the head agent hears of it with
+/// its next turn instead of spending one to repeat what the queue shows. A failure, or a
+/// result that is only words (a review, an answer), is the head agent's to act on or
+/// pass on.
+fn worker_urgency(diff: Option<&harness_core::event::DiffStat>, is_error: bool) -> HeadMessage {
+    match diff {
+        Some(d) if d.files_changed > 0 && !is_error => HeadMessage::Quiet,
+        _ => HeadMessage::Notify,
+    }
+}
+
 /// What the head agent is told when a worker it isn't waiting on finishes.
 fn worker_notice(
     worker_id: &str,
@@ -213,6 +229,28 @@ struct ProjectEvent<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_change_already_waiting_for_review_waits_for_the_next_turn() {
+        let changed = harness_core::event::DiffStat {
+            files_changed: 2,
+            ..Default::default()
+        };
+        let none = harness_core::event::DiffStat::default();
+        assert!(matches!(
+            worker_urgency(Some(&changed), false),
+            HeadMessage::Quiet
+        ));
+        assert!(matches!(
+            worker_urgency(Some(&changed), true),
+            HeadMessage::Notify
+        ));
+        assert!(matches!(
+            worker_urgency(Some(&none), false),
+            HeadMessage::Notify
+        ));
+        assert!(matches!(worker_urgency(None, false), HeadMessage::Notify));
+    }
 
     #[test]
     fn events_are_tagged_with_their_project_without_disturbing_the_event() {

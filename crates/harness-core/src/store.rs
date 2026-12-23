@@ -246,6 +246,36 @@ impl Store {
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
 
+    /// Usage per role over the last `seconds`, biggest first: where the tokens went. The
+    /// `provider` of each row is the role (`orchestrator` for the head agent).
+    pub fn usage_by_role(&self, seconds: i64) -> Result<Vec<ProviderUsage>> {
+        let cutoff = Self::now() - seconds;
+        let mut stmt = self.conn.prepare(
+            "SELECT COALESCE(r.role, 'other') AS role,
+                    SUM(u.input_tokens), SUM(u.output_tokens),
+                    SUM(u.cache_creation_tokens), SUM(u.cache_read_tokens),
+                    COALESCE(SUM(u.cost_usd), 0.0), COUNT(DISTINCT u.run_id)
+             FROM usage u LEFT JOIN runs r ON r.id = u.run_id
+             WHERE u.at >= ?1
+             GROUP BY role
+             ORDER BY SUM(u.input_tokens + u.cache_creation_tokens + u.cache_read_tokens) DESC",
+        )?;
+        let rows = stmt.query_map(params![cutoff], |row| {
+            Ok(ProviderUsage {
+                provider: row.get(0)?,
+                usage: Usage {
+                    input_tokens: row.get(1)?,
+                    output_tokens: row.get(2)?,
+                    cache_creation_input_tokens: row.get(3)?,
+                    cache_read_input_tokens: row.get(4)?,
+                },
+                cost_usd: row.get(5)?,
+                runs: row.get(6)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+
     pub fn session_usage(&self, session_id: &str) -> Result<ProviderUsage> {
         let mut total = ProviderUsage {
             provider: "all".into(),
@@ -283,7 +313,7 @@ impl Store {
              JOIN sessions ON sessions.id = events.session_id \
              WHERE sessions.project_root = ?1 \
                AND json_extract(events.payload, '$.type') IN \
-                   ('conversation_reset', 'user_message', 'head_notice', 'assistant_text', 'tool_call', 'turn_interrupted', 'run_finished', 'error') \
+                   ('conversation_reset', 'user_message', 'head_notice', 'cache_miss', 'assistant_text', 'tool_call', 'turn_interrupted', 'run_finished', 'error') \
              ORDER BY events.id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![project_root, limit as i64], |row| {
@@ -470,6 +500,38 @@ mod tests {
         assert!(store.usage_window(3600).unwrap().is_empty());
         // ...but it still counts toward the session total.
         assert_eq!(store.session_usage("s1").unwrap().runs, 1);
+    }
+
+    #[test]
+    fn usage_is_broken_down_by_role_biggest_first() {
+        let store = store_with_session();
+        for (run, role, read) in [("h", "orchestrator", 50_000), ("w", "builder", 2_000)] {
+            store
+                .create_run(run, "s1", role, "claude", None, "readonly")
+                .unwrap();
+            for _ in 0..2 {
+                store
+                    .record_usage(
+                        "s1",
+                        run,
+                        "claude",
+                        None,
+                        &Usage {
+                            input_tokens: 10,
+                            cache_read_input_tokens: read,
+                            ..Default::default()
+                        },
+                        None,
+                    )
+                    .unwrap();
+            }
+        }
+        let rows = store.usage_by_role(3600).unwrap();
+        assert_eq!(rows[0].provider, "orchestrator");
+        assert_eq!(rows[0].usage.cache_read_input_tokens, 100_000);
+        // Runs, not usage rows: the head agent records one per turn.
+        assert_eq!(rows[0].runs, 1);
+        assert_eq!(rows[1].provider, "builder");
     }
 
     #[test]
