@@ -29,6 +29,7 @@ import NightView from "./NightView";
 import SettingsView from "./SettingsView";
 import { dispatch, type VoiceHandlers } from "./voice";
 import { notifyIfAway } from "./notify";
+import { AWAY_LOG_MAX, AWAY_MS, awayEntry, awayFor, summarize, type AwayEntry, type AwaySummary } from "./digest";
 import { applySettings } from "./appSettings";
 import MoreTabs from "./MoreTabs";
 import type {
@@ -96,6 +97,11 @@ export default function App() {
   // What moved between you, the head agent and the workers, newest first.
   const [flows, setFlows] = useState<Flow[]>([]);
   const workersRef = useRef<Record<string, Worker>>({});
+  // What Meridian did on its own, and when the window last went out of focus: summed up
+  // as an inbox card when you come back. See `digest.ts`.
+  const awayLog = useRef<AwayEntry[]>([]);
+  const awayStart = useRef<number | null>(null);
+  const [away, setAway] = useState<(AwaySummary & { for: number }) | null>(null);
   /** A native subagent's run, by the tool call that started it, to its role. */
   const subagentRoles = useRef<Record<string, string>>({});
   /** The project's night shift: running, or the last one's report. */
@@ -191,6 +197,29 @@ export default function App() {
   const [hasCommits, setHasCommits] = useState(true);
   /** Why the home chat couldn't open at launch; `null` while it is opening or open. */
   const [homeError, setHomeError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const leave = () => {
+      if (awayStart.current === null) awayStart.current = Date.now();
+    };
+    const back = () => {
+      if (document.hidden || !document.hasFocus()) return;
+      const since = awayStart.current;
+      awayStart.current = null;
+      if (since === null || Date.now() - since < AWAY_MS) return;
+      const summary = summarize(awayLog.current, since);
+      if (summary) setAway({ ...summary, for: Date.now() - since });
+    };
+    const visibility = () => (document.hidden ? leave() : back());
+    window.addEventListener("blur", leave);
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("blur", leave);
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, []);
 
   useEffect(() => {
     if (!session?.project_root) {
@@ -671,6 +700,11 @@ export default function App() {
       if (fromHead || PROJECT_CHAT_EVENTS.has(payload.type)) {
         setChat((prev) => reduceChat(prev, payload, headRun));
       }
+      const noted = awayEntry(payload, payload.project, (id) => {
+        const worker = workersRef.current[id];
+        return `${worker?.number ? `#${worker.number} ` : ""}${worker?.role ?? "a worker"}`;
+      });
+      if (noted) awayLog.current = [...awayLog.current, noted].slice(-AWAY_LOG_MAX);
       const flow = toFlow(payload, headRun.current, workersRef.current);
       if (flow) setFlows((prev) => [{ ...flow, project: payload.project }, ...prev].slice(0, 300));
       if (CHANGES_CODE.has(payload.type) && inView) setChangesKey((key) => key + 1);
@@ -1211,6 +1245,19 @@ export default function App() {
     where: !root || root === homeRoot ? "General" : nameOf(root),
   });
   const inbox: InboxItem[] = [
+    ...(away
+      ? [{
+          key: `away-${away.since}`,
+          ...placeOf(homeRoot),
+          kind: "digest" as const,
+          category: "build" as const,
+          title: `While you were away (${awayFor(away.for)})`,
+          sub: away.headline,
+          evidence: [],
+          body: away.lines.map((line) => `• ${line}`).join("\n"),
+          actions: [{ label: "Got it", primary: true, run: () => setAway(null) }],
+        }]
+      : []),
     ...chat.flatMap((item): InboxItem[] =>
       item.kind === "permission" && item.state === "waiting"
         ? [{
@@ -1308,7 +1355,7 @@ export default function App() {
   // The head agent's latest word, for the floating composer.
   const lastAssistant = [...chat].reverse().find((item) => item.kind === "assistant");
   const lastReply = lastAssistant && lastAssistant.kind === "assistant" ? firstLine(lastAssistant.text) : null;
-  const inboxNeeds = inbox.filter((item) => item.kind !== "held").length;
+  const inboxNeeds = inbox.filter((item) => item.kind !== "held" && item.kind !== "digest").length;
   const running: InboxRunning[] = Object.values(workers)
     .filter((w) => w.status === "running" || w.status === "preparing")
     .map((w) => ({ id: w.id, role: w.role, doing: w.currentTool ?? "", task: w.task }));
