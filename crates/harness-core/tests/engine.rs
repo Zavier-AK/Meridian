@@ -3525,3 +3525,98 @@ async fn an_engine_only_change_takes_no_screenshots() {
     assert!(!report.checks.iter().any(|c| c.kind == CheckKind::Proof));
     assert!(report.shots.is_empty());
 }
+
+fn with_vendors(url: &str, verify: &str) -> String {
+    format!(
+        "{ROLES}
+[roles.writer]
+provider = \"mock\"
+isolation = \"worktree\"
+provider_opts = {{ vendor = \"anthropic\" }}
+
+[roles.same]
+provider = \"openai_compat\"
+base_url = \"{url}\"
+model = \"same\"
+isolation = \"none\"
+provider_opts = {{ vendor = \"anthropic\" }}
+
+[roles.other]
+provider = \"openai_compat\"
+base_url = \"{url}\"
+model = \"other\"
+isolation = \"none\"
+provider_opts = {{ vendor = \"openai\" }}
+
+[verify]
+{verify}
+"
+    )
+}
+
+const VENDOR_REPLIES: &[(&str, &str)] = &[
+    (
+        "same",
+        r#"{"risk_level": "low", "summary": "looks like what I'd write", "findings": []}"#,
+    ),
+    (
+        "other",
+        r#"{"risk_level": "low", "summary": "fine, from another vendor", "findings": []}"#,
+    ),
+];
+
+async fn reviewers_of(f: &mut Fixture, rigor: Option<Rigor>) -> Vec<String> {
+    let record = f
+        .harness
+        .delegate_with("writer", "WRITE:src/lib.rs:fn a() {}", vec![], rigor)
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(f, &record.id).await;
+    report
+        .checks
+        .iter()
+        .filter(|c| c.kind == CheckKind::Review)
+        .map(|c| c.reviewer.clone().unwrap_or_default())
+        .collect()
+}
+
+#[tokio::test]
+async fn work_is_reviewed_by_another_vendor_than_wrote_it() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(&url, "reviewer = \"same\"")).await;
+    let reviewers = reviewers_of(&mut f, None).await;
+    assert_eq!(reviewers.len(), 1, "{reviewers:?}");
+    assert!(reviewers[0].starts_with("other"), "{reviewers:?}");
+    assert!(
+        reviewers[0].contains("instead of `same`"),
+        "the card says why: {reviewers:?}"
+    );
+}
+
+#[tokio::test]
+async fn cross_review_off_keeps_the_configured_reviewer() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(
+        &url,
+        "reviewer = \"same\"\ncross_review = false",
+    ))
+    .await;
+    let reviewers = reviewers_of(&mut f, None).await;
+    assert_eq!(reviewers.len(), 1);
+    assert!(reviewers[0].starts_with("same"), "{reviewers:?}");
+}
+
+#[tokio::test]
+async fn a_thorough_change_with_no_reviewer_gets_another_vendor() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(&url, "commands = [\"true\"]")).await;
+    assert!(
+        reviewers_of(&mut f, None).await.is_empty(),
+        "a standard change with no reviewer is left to the commands"
+    );
+    let mut f = fixture_with(&with_vendors(&url, "commands = [\"true\"]")).await;
+    let reviewers = reviewers_of(&mut f, Some(Rigor::Thorough)).await;
+    assert_eq!(reviewers.len(), 1, "{reviewers:?}");
+    assert!(reviewers[0].starts_with("other"), "{reviewers:?}");
+}

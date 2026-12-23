@@ -157,6 +157,38 @@ impl Harness {
         Box::pin(self.verify_attempt(worker_id, branch, attempt))
     }
 
+    /// The first reviewer for a change by `builder`, and why, when it is another vendor's
+    /// than configured. Probes each candidate, so one whose CLI is missing or signed out
+    /// is passed over and the configured reviewer stands.
+    async fn cross_reviewer(
+        &self,
+        builder: Option<&str>,
+        config: &crate::roles::VerifyConfig,
+        rigor: crate::rigor::Rigor,
+    ) -> (Option<String>, Option<String>) {
+        use crate::cross_review::{plan, why, Plan};
+        let roles = self.registry.read().await.roles.clone();
+        let builder = builder.and_then(|name| roles.get(name));
+        let configured = config.reviewer.as_deref().and_then(|name| roles.get(name));
+        let Plan::Try { names, instead_of } = plan(
+            builder,
+            configured,
+            rigor == crate::rigor::Rigor::Thorough,
+            &roles,
+            config.reviewer.as_deref(),
+        ) else {
+            return (config.reviewer.clone(), None);
+        };
+        for name in names {
+            let role = &roles[&name];
+            if crate::availability::probe(role).await.available {
+                let note = builder.map(|b| why(b, role, instead_of.as_deref()));
+                return (Some(name), note);
+            }
+        }
+        (config.reviewer.clone(), None)
+    }
+
     /// One pass of checks on a proposed merge. `attempt` counts the passes made because
     /// the person's branch moved while an earlier one ran.
     async fn verify_attempt(self: Arc<Self>, worker_id: String, branch: String, attempt: u32) {
@@ -196,13 +228,22 @@ impl Harness {
         // A quick change's review is skipped only when the commands still check it.
         let skip_review = rigor == Rigor::Quick && !config.commands.is_empty();
 
+        // Who reviews first: the configured reviewer, or another vendor's when it would be
+        // the builder's own (or when a thorough change has none) and one can run.
+        let (first_reviewer, cross_note) = if config.cross_review && !skip_review {
+            self.cross_reviewer(record.as_ref().map(|r| r.role.as_str()), &config, rigor)
+                .await
+        } else {
+            (config.reviewer.clone(), None)
+        };
+
         let wants_proof = config.preview.is_some() && crate::proof::touches_ui(&diff.files);
         // Only pay for a checkout (and its setup, e.g. `npm ci`) when something will use it.
         // It is the branch merged with the checkout as it is now: what would land, not
         // what the worker saw when it started.
         let mut base: Option<String> = None;
         let checkout = if config.commands.is_empty()
-            && (config.reviewer.is_none() || skip_review)
+            && (first_reviewer.is_none() || skip_review)
             && !wants_proof
         {
             None
@@ -318,8 +359,7 @@ impl Harness {
         let reviewers: Vec<&String> = if skip_review {
             Vec::new()
         } else {
-            config
-                .reviewer
+            first_reviewer
                 .iter()
                 .chain(config.escalate_to.iter())
                 .collect()
@@ -330,7 +370,7 @@ impl Harness {
             let worried = previous.is_some_and(|risk| risk >= v::Risk::Medium);
             if index > 0
                 && ((!worried && rigor != Rigor::Thorough)
-                    || config.reviewer.as_deref() == Some(name.as_str()))
+                    || first_reviewer.as_deref() == Some(name.as_str()))
             {
                 break;
             }
@@ -366,8 +406,14 @@ impl Harness {
                         .map(|w| w.cwd.clone())
                         .unwrap_or_else(|| self.workspaces.project_root().to_path_buf());
                     let run_id = format!("review-{worker_id}-{name}");
-                    let (check, usage) =
+                    let (mut check, usage) =
                         v::review(name, &role, &run_id, &cwd, &v::review_prompt(&request)).await;
+                    if index == 0 {
+                        if let (Some(note), Some(label)) = (&cross_note, check.reviewer.as_mut()) {
+                            label.push_str(" · ");
+                            label.push_str(note);
+                        }
+                    }
                     if usage.total_input() + usage.output_tokens > 0 {
                         self.store
                             .lock()

@@ -301,9 +301,19 @@ pub struct VerifyConfig {
     #[serde(default = "default_fix_rounds")]
     pub fix_rounds: u32,
 
+    /// Review a change with another vendor's model than the one that wrote it, when one
+    /// can run (see [`crate::cross_review`]). On by default; it does nothing until a
+    /// second vendor's reviewer is installed.
+    #[serde(default = "default_cross_review")]
+    pub cross_review: bool,
+
     /// How to serve the app, for screenshots of a change before and after on its card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview: Option<crate::proof::PreviewConfig>,
+}
+
+pub fn default_cross_review() -> bool {
+    true
 }
 
 fn default_verify_timeout() -> u64 {
@@ -325,6 +335,7 @@ impl Default for VerifyConfig {
             reviewer: None,
             escalate_to: None,
             fix_rounds: default_fix_rounds(),
+            cross_review: true,
             preview: None,
         }
     }

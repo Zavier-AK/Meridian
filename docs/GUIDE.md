@@ -381,6 +381,18 @@ reviewer    = "tester"      # cheap first pass
 escalate_to = "architect"   # only when the first pass is worried
 ```
 
+**A second vendor reviews.** A model reviewing its own family's work shares its blind
+spots, so when the first reviewer comes from the same vendor as the model that wrote the
+change (Claude reviewing Claude), another vendor's readonly reviewer looks instead, as
+long as it can run. The default fleet's `reviewer` role is Codex, so this switches on by
+itself the day the `codex` CLI is installed and signed in; until then the configured
+reviewer stands. A thorough change with no reviewer at all gets one this way too. Local
+models are never swapped in or out: a local first pass is a choice you made. The card
+says who reviewed and why. Turn it off with `[verify] cross_review = false` (also in
+Settings › Checks). For a backend whose vendor the config can't tell (an
+OpenAI-compatible server that's really a hosted model), set
+`provider_opts = { vendor = "google" }` on its role.
+
 **A front-end change comes with pictures.** Tell the checks how to serve your app and a
 change that touches its front end (styles, components, templates, `public/`) is shown
 running: the app is started in the checkout of exactly what would land, each page you list
