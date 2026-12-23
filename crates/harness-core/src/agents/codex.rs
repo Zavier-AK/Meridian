@@ -40,7 +40,11 @@ fn build_args(role: &Role, prompt: &str) -> Vec<String> {
     }
 
     // `-c key=value` overrides, e.g. model_provider=ollama for a local agentic worker.
+    // `vendor` is Meridian's own label (see `cross_review::family`), not a Codex setting.
     for (key, value) in &role.provider_opts {
+        if key == crate::cross_review::VENDOR_KEY {
+            continue;
+        }
         args.push("-c".into());
         args.push(format!("{key}={value}"));
     }

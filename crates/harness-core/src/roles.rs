@@ -300,6 +300,20 @@ pub struct VerifyConfig {
     /// failed, before the person sees it. 0 shows every failure to the person as it is.
     #[serde(default = "default_fix_rounds")]
     pub fix_rounds: u32,
+
+    /// Review a change with another vendor's model than the one that wrote it, when one
+    /// can run (see [`crate::cross_review`]). On by default; it does nothing until a
+    /// second vendor's reviewer is installed.
+    #[serde(default = "default_cross_review")]
+    pub cross_review: bool,
+
+    /// How to serve the app, for screenshots of a change before and after on its card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<crate::proof::PreviewConfig>,
+}
+
+pub fn default_cross_review() -> bool {
+    true
 }
 
 fn default_verify_timeout() -> u64 {
@@ -321,6 +335,8 @@ impl Default for VerifyConfig {
             reviewer: None,
             escalate_to: None,
             fix_rounds: default_fix_rounds(),
+            cross_review: true,
+            preview: None,
         }
     }
 }
@@ -367,6 +383,23 @@ pub struct Limits {
     /// window to reset once that window is this many percent used. 0 never holds.
     #[serde(default = "default_hold_at_window_percent")]
     pub hold_at_window_percent: u8,
+    /// Seconds a worker may go without a sign of progress (three times as long while one
+    /// of its tools runs) before it is stopped and given one more go. 0 never stops one
+    /// for being quiet; a worker repeating the same call is still caught.
+    #[serde(default = "default_stall_secs")]
+    pub stall_secs: u64,
+    /// Seconds to wait before retrying a worker whose provider failed (overloaded, a
+    /// gateway error, a dropped connection).
+    #[serde(default = "default_retry_after_secs")]
+    pub retry_after_secs: u64,
+}
+
+fn default_stall_secs() -> u64 {
+    600
+}
+
+fn default_retry_after_secs() -> u64 {
+    30
 }
 
 pub fn default_hold_at_window_percent() -> u8 {
@@ -388,6 +421,8 @@ impl Default for Limits {
             worker_timeout_mins: default_worker_timeout_mins(),
             budget_tokens_5h: None,
             hold_at_window_percent: default_hold_at_window_percent(),
+            stall_secs: default_stall_secs(),
+            retry_after_secs: default_retry_after_secs(),
         }
     }
 }
@@ -503,6 +538,9 @@ impl RoleRegistry {
                     role.isolation.as_str()
                 );
             }
+        }
+        if let Some(preview) = &self.verify.preview {
+            preview.validate()?;
         }
         if self.verify.fix_rounds > MAX_FIX_ROUNDS {
             bail!("verify.fix_rounds is at most {MAX_FIX_ROUNDS}");

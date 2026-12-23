@@ -37,6 +37,12 @@ pub struct DelegateParams {
     /// the home folder, which belongs to no project.
     #[serde(default)]
     pub project: Option<String>,
+    /// How hard its change is checked before the person sees it: `quick` for a small,
+    /// low-stakes edit (typo, copy, config value), `thorough` where a mistake is
+    /// expensive (data, money, security, public APIs). Leave it out for most work; the
+    /// change itself decides, and sensitive changes are always thorough.
+    #[serde(default)]
+    pub rigor: Option<crate::rigor::Rigor>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -468,7 +474,12 @@ impl HarnessTools {
         if harness.autonomy().await.delegation_needs_approval() {
             return Json(
                 match harness
-                    .queue_for_approval(&params.role, &params.task, params.context_files)
+                    .queue_for_approval_with(
+                        &params.role,
+                        &params.task,
+                        params.context_files,
+                        params.rigor,
+                    )
                     .await
                 {
                     Ok(worker_id) => awaiting_approval(worker_id, params.role),
@@ -477,7 +488,12 @@ impl HarnessTools {
             );
         }
         match harness
-            .delegate(&params.role, &params.task, params.context_files)
+            .delegate_with(
+                &params.role,
+                &params.task,
+                params.context_files,
+                params.rigor,
+            )
             .await
         {
             Ok(record) => {
@@ -508,7 +524,12 @@ impl HarnessTools {
         if harness.autonomy().await.delegation_needs_approval() {
             return Json(
                 match harness
-                    .queue_for_approval(&params.role, &params.task, params.context_files)
+                    .queue_for_approval_with(
+                        &params.role,
+                        &params.task,
+                        params.context_files,
+                        params.rigor,
+                    )
                     .await
                 {
                     Ok(worker_id) => {
@@ -520,7 +541,12 @@ impl HarnessTools {
             );
         }
         match harness
-            .delegate_async(&params.role, &params.task, params.context_files)
+            .delegate_async_with(
+                &params.role,
+                &params.task,
+                params.context_files,
+                params.rigor,
+            )
             .await
         {
             Ok(worker_id) => {

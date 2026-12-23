@@ -1537,6 +1537,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         task: task.into(),
         context_files: vec![],
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
+        rigor: None,
     }
 }
 
@@ -3174,4 +3175,448 @@ async fn with_no_fix_rounds_a_failure_goes_straight_to_the_person() {
         .await
         .unwrap()
         .starts_with("high risk"));
+}
+
+// ------------------------------------------------------------------- supervisor
+
+/// Events until the worker has finished `n` times (its first run, then each pass).
+async fn nth_finish(f: &mut Fixture, worker_id: &str, n: usize) -> Vec<HarnessEvent> {
+    let mut seen = Vec::new();
+    let mut finished = 0;
+    while finished < n {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), f.events.recv())
+            .await
+            .expect("the worker did not finish in time")
+            .expect("event stream closed");
+        if matches!(&event, HarnessEvent::WorkerFinished { worker_id: id, .. } if id == worker_id) {
+            finished += 1;
+        }
+        seen.push(event);
+    }
+    seen
+}
+
+fn supervisor_roles(limits: &str) -> String {
+    format!("{ROLES}\n[limits]\n{limits}\n")
+}
+
+fn revised_by_supervisor(events: &[HarnessEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                HarnessEvent::WorkerRevising {
+                    by: harness_core::event::RevisedBy::Supervisor,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_worker_that_goes_quiet_is_stopped_and_given_one_more_go() {
+    let mut f = fixture_with(&supervisor_roles("stall_secs = 1")).await;
+    let harness = Arc::clone(&f.harness);
+    let first = tokio::spawn(async move {
+        harness
+            .delegate("local_builder", "SLOW:a.txt:partial", vec![])
+            .await
+            .unwrap()
+    });
+    let id = first_worker(&mut f).await;
+    let events = nth_finish(&mut f, &id, 2).await;
+    let record = first.await.unwrap();
+    assert!(record.is_error);
+    assert!(record.summary.contains("no progress"), "{}", record.summary);
+    assert!(record.summary.contains("one more go"), "{}", record.summary);
+    assert_eq!(revised_by_supervisor(&events), 1);
+    // The second go hung too: stopped again, and left at that.
+    let after = f.harness.worker(&record.id).await.unwrap();
+    assert!(after.summary.contains("no progress"), "{}", after.summary);
+    assert!(!after.summary.contains("one more go"));
+    assert!(after.diff.unwrap().files.contains(&"a.txt".to_string()));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(revised_by_supervisor(&drain(&mut f.events)), 0);
+}
+
+/// The id of the next worker to spawn.
+async fn first_worker(f: &mut Fixture) -> String {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), f.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let HarnessEvent::WorkerSpawned { worker_id, .. } = event {
+            return worker_id;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_provider_failure_is_retried_and_the_retry_can_succeed() {
+    let mut f = fixture_with(&supervisor_roles("retry_after_secs = 0")).await;
+    let record = f
+        .harness
+        .delegate(
+            "local_builder",
+            "MOCK-SH:if [ -f tried ]; then echo ok > ok.txt; else touch tried; exit 1; fi # API Error: 529 overloaded",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(record.is_error);
+    assert!(record.summary.contains("one more go"), "{}", record.summary);
+    let events = nth_finish(&mut f, &record.id, 2).await;
+    assert_eq!(revised_by_supervisor(&events), 1);
+    let after = f.harness.worker(&record.id).await.unwrap();
+    assert!(!after.is_error, "{}", after.summary);
+    assert!(after.diff.unwrap().files.contains(&"ok.txt".to_string()));
+    assert!(
+        f.harness.take_reportable(&record.id).await,
+        "the head agent hears how the second go ended"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_that_failed_on_its_own_account_is_not_retried() {
+    let mut f = fixture_with(&supervisor_roles("retry_after_secs = 0")).await;
+    let record = f
+        .harness
+        .delegate("local_builder", "FAIL:3 tests failed", vec![])
+        .await
+        .unwrap();
+    assert!(record.is_error);
+    assert!(!record.summary.contains("one more go"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(revised_by_supervisor(&drain(&mut f.events)), 0);
+}
+
+// ------------------------------------------------------------------- rigor levels
+
+use harness_core::rigor::Rigor;
+
+#[tokio::test]
+async fn a_quick_change_skips_the_review_when_commands_check_it() {
+    let url = review_server(&[(
+        "quick",
+        r#"{"risk_level": "high", "summary": "should never be asked", "findings": []}"#,
+    )])
+    .await;
+    let roles = with_reviewers(&url).replace(
+        "[verify]\n",
+        "[verify]\ncommands = [\"true\"]\nfix_rounds = 0\n",
+    );
+    let mut f = fixture_with(&roles).await;
+    // Prose only: quick without being asked.
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:notes.md:hello", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Quick));
+    assert_eq!(report.rigor_reason.as_deref(), Some("prose only"));
+    let review = report
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::Review)
+        .unwrap();
+    assert_eq!(review.status, CheckStatus::Skipped, "{review:?}");
+    assert!(report.verified, "the command still checked it");
+    assert_eq!(report.risk, Risk::Low);
+}
+
+#[tokio::test]
+async fn a_thorough_change_always_gets_the_second_opinion_and_its_worker_is_told() {
+    let url = review_server(&[
+        (
+            "quick",
+            r#"{"risk_level": "low", "summary": "trivial", "findings": []}"#,
+        ),
+        (
+            "careful",
+            r#"{"risk_level": "low", "summary": "fine on a closer look", "findings": []}"#,
+        ),
+    ])
+    .await;
+    let mut f = fixture_with(&with_reviewers(&url)).await;
+    let record = f
+        .harness
+        .delegate_with(
+            "local_builder",
+            "WRITE:src/lib.rs:fn a() {}",
+            vec![],
+            Some(Rigor::Thorough),
+        )
+        .await
+        .unwrap();
+    assert!(record.task.contains("particular care"), "{}", record.task);
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Thorough));
+    assert_eq!(
+        report
+            .checks
+            .iter()
+            .filter(|c| c.kind == CheckKind::Review)
+            .count(),
+        2,
+        "thorough: the second reviewer looks even after a clean first review"
+    );
+}
+
+#[tokio::test]
+async fn a_sensitive_change_asked_for_as_quick_is_checked_thoroughly() {
+    let mut f = fixture_with(&with_verify("commands = [\"true\"]")).await;
+    let record = f
+        .harness
+        .delegate_with(
+            "local_builder",
+            "WRITE:db/migrations/1.sql:drop table users;",
+            vec![],
+            Some(Rigor::Quick),
+        )
+        .await
+        .unwrap();
+    assert!(record.task.contains("keep it minimal"));
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.rigor, Some(Rigor::Thorough));
+    assert!(
+        report
+            .rigor_reason
+            .as_deref()
+            .unwrap()
+            .starts_with("raised"),
+        "{:?}",
+        report.rigor_reason
+    );
+}
+
+#[tokio::test]
+async fn a_thorough_change_gets_more_fix_rounds_and_a_quick_one_fewer() {
+    for (rigor, file, rounds) in [
+        (Rigor::Thorough, "src/lib.rs", 3),
+        (Rigor::Quick, "notes.md", 1),
+    ] {
+        let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]")).await;
+        let record = f
+            .harness
+            .delegate_with(
+                "local_builder",
+                &format!("MOCK-SH:mkdir -p src; echo x >> {file}"),
+                vec![],
+                Some(rigor),
+            )
+            .await
+            .unwrap();
+        f.harness.request_merge(&record.id).await.unwrap();
+        let (_, report) = nth_verification(&mut f, &record.id, rounds as usize + 1).await;
+        assert_eq!(f.harness.auto_fix_rounds(&record.id).await, rounds);
+        assert!(
+            report.reasons[0].contains(&format!("sent back {rounds} time")),
+            "{rigor:?}: {:?}",
+            report.reasons
+        );
+    }
+}
+
+#[tokio::test]
+async fn fix_rounds_stop_when_the_fixes_balloon_the_change() {
+    let mut f = fixture_with(&with_verify("commands = [\"exit 1\"]\nfix_rounds = 3")).await;
+    // The first pass writes 100 lines; the fix adds 2000.
+    let record = f
+        .harness
+        .delegate(
+            "local_builder",
+            "MOCK-SH:if [ -f big.txt ]; then seq 2000 >> big.txt; else seq 100 > big.txt; fi",
+            vec![],
+        )
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = nth_verification(&mut f, &record.id, 2).await;
+    assert!(
+        report.reasons[0].contains("grew the change from 100 to 2100 lines"),
+        "{:?}",
+        report.reasons
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!drain(&mut f.events)
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::WorkerRevising { .. })));
+    assert_eq!(f.harness.auto_fix_rounds(&record.id).await, 1);
+}
+
+// ------------------------------------------------------------------- proof
+
+/// A stand-in for Chrome: writes a tiny PNG wherever `--screenshot=` asks.
+fn fake_browser(dir: &std::path::Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("fake-chrome");
+    std::fs::write(
+        &path,
+        "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in --screenshot=*) printf '\\211PNG\\r\\n\\032\\n0000' > \"${a#--screenshot=}\";; esac; done\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[tokio::test]
+async fn a_front_end_change_comes_with_screenshots_before_and_after() {
+    let browser_dir = tempfile::tempdir().unwrap();
+    std::env::set_var("MERIDIAN_CHROME", fake_browser(browser_dir.path()));
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut f = fixture_with(&format!(
+        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 -m http.server {{port}} --bind 127.0.0.1\"\nport = {port}\nready_secs = 20\n"
+    ))
+    .await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:index.html:<h1>hi</h1>", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    let proof = report
+        .checks
+        .iter()
+        .find(|c| c.kind == CheckKind::Proof)
+        .expect("a screenshots check");
+    assert_eq!(proof.status, CheckStatus::Passed, "{proof:?}");
+    assert_eq!(proof.summary, "1 page before and after");
+    let whens: Vec<&str> = report.shots.iter().map(|s| s.when.as_str()).collect();
+    assert_eq!(whens, ["before", "after"]);
+    for shot in &report.shots {
+        assert!(std::path::Path::new(&shot.path).is_file(), "{shot:?}");
+        assert!(shot.path.contains(".harness/screenshots"));
+    }
+    // Proof is evidence, not a verdict: nothing else ran, so it is still unverified.
+    assert!(!report.verified);
+    // The before checkout is gone.
+    assert!(!f
+        .root
+        .join(".harness/worktrees")
+        .join(format!("{}-before", record.id))
+        .exists());
+}
+
+#[tokio::test]
+async fn an_engine_only_change_takes_no_screenshots() {
+    let mut f = fixture_with(&format!(
+        "{ROLES}\n[verify]\ncommands = [\"true\"]\nfix_rounds = 0\n[verify.preview]\nserve = \"sleep 30\"\n"
+    ))
+    .await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:src/lib.rs:fn a() {}", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert!(!report.checks.iter().any(|c| c.kind == CheckKind::Proof));
+    assert!(report.shots.is_empty());
+}
+
+fn with_vendors(url: &str, verify: &str) -> String {
+    format!(
+        "{ROLES}
+[roles.writer]
+provider = \"mock\"
+isolation = \"worktree\"
+provider_opts = {{ vendor = \"anthropic\" }}
+
+[roles.same]
+provider = \"openai_compat\"
+base_url = \"{url}\"
+model = \"same\"
+isolation = \"none\"
+provider_opts = {{ vendor = \"anthropic\" }}
+
+[roles.other]
+provider = \"openai_compat\"
+base_url = \"{url}\"
+model = \"other\"
+isolation = \"none\"
+provider_opts = {{ vendor = \"openai\" }}
+
+[verify]
+{verify}
+"
+    )
+}
+
+const VENDOR_REPLIES: &[(&str, &str)] = &[
+    (
+        "same",
+        r#"{"risk_level": "low", "summary": "looks like what I'd write", "findings": []}"#,
+    ),
+    (
+        "other",
+        r#"{"risk_level": "low", "summary": "fine, from another vendor", "findings": []}"#,
+    ),
+];
+
+async fn reviewers_of(f: &mut Fixture, rigor: Option<Rigor>) -> Vec<String> {
+    let record = f
+        .harness
+        .delegate_with("writer", "WRITE:src/lib.rs:fn a() {}", vec![], rigor)
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(f, &record.id).await;
+    report
+        .checks
+        .iter()
+        .filter(|c| c.kind == CheckKind::Review)
+        .map(|c| c.reviewer.clone().unwrap_or_default())
+        .collect()
+}
+
+#[tokio::test]
+async fn work_is_reviewed_by_another_vendor_than_wrote_it() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(&url, "reviewer = \"same\"")).await;
+    let reviewers = reviewers_of(&mut f, None).await;
+    assert_eq!(reviewers.len(), 1, "{reviewers:?}");
+    assert!(reviewers[0].starts_with("other"), "{reviewers:?}");
+    assert!(
+        reviewers[0].contains("instead of `same`"),
+        "the card says why: {reviewers:?}"
+    );
+}
+
+#[tokio::test]
+async fn cross_review_off_keeps_the_configured_reviewer() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(
+        &url,
+        "reviewer = \"same\"\ncross_review = false",
+    ))
+    .await;
+    let reviewers = reviewers_of(&mut f, None).await;
+    assert_eq!(reviewers.len(), 1);
+    assert!(reviewers[0].starts_with("same"), "{reviewers:?}");
+}
+
+#[tokio::test]
+async fn a_thorough_change_with_no_reviewer_gets_another_vendor() {
+    let url = review_server(VENDOR_REPLIES).await;
+    let mut f = fixture_with(&with_vendors(&url, "commands = [\"true\"]")).await;
+    assert!(
+        reviewers_of(&mut f, None).await.is_empty(),
+        "a standard change with no reviewer is left to the commands"
+    );
+    let mut f = fixture_with(&with_vendors(&url, "commands = [\"true\"]")).await;
+    let reviewers = reviewers_of(&mut f, Some(Rigor::Thorough)).await;
+    assert_eq!(reviewers.len(), 1, "{reviewers:?}");
+    assert!(reviewers[0].starts_with("other"), "{reviewers:?}");
 }

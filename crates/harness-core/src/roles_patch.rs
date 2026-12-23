@@ -141,6 +141,8 @@ pub struct ChecksPatch {
     pub timeout_secs: u64,
     #[serde(default = "crate::roles::default_fix_rounds")]
     pub fix_rounds: u32,
+    #[serde(default = "crate::roles::default_cross_review")]
+    pub cross_review: bool,
     pub max_parallel_workers: usize,
     pub worker_timeout_mins: u64,
     #[serde(default)]
@@ -158,6 +160,7 @@ impl ChecksPatch {
             escalate_to: registry.verify.escalate_to.clone(),
             timeout_secs: registry.verify.timeout_secs,
             fix_rounds: registry.verify.fix_rounds,
+            cross_review: registry.verify.cross_review,
             max_parallel_workers: registry.limits.max_parallel_workers,
             worker_timeout_mins: registry.limits.worker_timeout_mins,
             budget_tokens_5h: registry.limits.budget_tokens_5h,
@@ -223,6 +226,12 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
             "fix_rounds",
             &patch.fix_rounds.to_string(),
         )?;
+    }
+    let end = table_end(&lines, start);
+    if patch.cross_review {
+        remove_field(&mut lines, start, end, "cross_review");
+    } else {
+        set_raw_field(&mut lines, start, end, "cross_review", "false")?;
     }
 
     let start = section(&mut lines, "limits");
@@ -628,6 +637,7 @@ provider_opts = { model_provider = "lmstudio" }
             escalate_to: None,
             timeout_secs: 600,
             fix_rounds: 0,
+            cross_review: false,
             max_parallel_workers: 2,
             worker_timeout_mins: 45,
             budget_tokens_5h: Some(2_000_000),
@@ -640,6 +650,7 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.verify.reviewer.as_deref(), Some("tester"));
         assert_eq!(registry.verify.timeout_secs, 600);
         assert_eq!(registry.verify.fix_rounds, 0);
+        assert!(!registry.verify.cross_review);
         assert_eq!(registry.limits.max_parallel_workers, 2);
         assert_eq!(registry.limits.worker_timeout_mins, 45);
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));

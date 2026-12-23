@@ -541,8 +541,14 @@ pub fn hint(route: &Route) -> String {
         Risk::Medium => "medium",
         Risk::High => "high",
     };
+    // Build work carries how hard its change should be checked: the risk read here, as
+    // the `rigor` a delegation takes.
+    let rigor = match (route.lane, route.risk) {
+        (Lane::Build, Risk::High) => ", delegate with rigor thorough",
+        _ => "",
+    };
     format!(
-        "\n\n[Meridian's router: {lane}{role}, {risk} risk ({}). A suggestion from a quick classifier, not the person's words; use your own judgment.]",
+        "\n\n[Meridian's router: {lane}{role}, {risk} risk ({}){rigor}. A suggestion from a quick classifier, not the person's words; use your own judgment.]",
         route.reason
     )
 }
@@ -716,5 +722,15 @@ mod tests {
         assert!(
             h.contains("Build") && h.contains("builder") && h.contains("not the person's words")
         );
+        assert!(!h.contains("rigor"));
+    }
+
+    #[test]
+    fn risky_build_work_is_hinted_as_thorough() {
+        let r = Route {
+            risk: Risk::High,
+            ..by_rules("fix the bug in main.rs", &roles()).unwrap()
+        };
+        assert!(hint(&r).contains("rigor thorough"));
     }
 }

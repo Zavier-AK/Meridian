@@ -10,6 +10,7 @@ pub use head::HEAD_FRESH_START_TOKENS;
 mod landing;
 mod night_shift;
 mod plans;
+mod recovery;
 mod revisions;
 mod self_fix;
 mod verification;
@@ -118,6 +119,11 @@ pub struct Harness {
     /// Automatic fix rounds each change has had, and whether one is running now.
     /// See [`self_fix`].
     auto_fixes: RwLock<HashMap<String, self_fix::AutoFix>>,
+    /// Times each worker was recovered after a stall or a passing failure. See
+    /// [`recovery`].
+    recoveries: RwLock<HashMap<String, u32>>,
+    /// The checking level asked for each worker, when one was. See [`crate::rigor`].
+    rigors: RwLock<HashMap<String, crate::rigor::Rigor>>,
     /// Pull requests opened from workers' branches.
     pull_requests: RwLock<HashMap<String, crate::publish::PullRequest>>,
     /// The other projects, when this is the home folder's engine: the one head agent
@@ -139,6 +145,7 @@ struct PendingDelegation {
     role: String,
     task: String,
     context_files: Vec<String>,
+    rigor: Option<crate::rigor::Rigor>,
 }
 
 #[derive(Debug, Clone)]
@@ -214,6 +221,8 @@ impl Harness {
             night_stop: RwLock::new(None),
             revisions: RwLock::new(HashMap::new()),
             auto_fixes: RwLock::new(HashMap::new()),
+            recoveries: RwLock::new(HashMap::new()),
+            rigors: RwLock::new(HashMap::new()),
             pull_requests: RwLock::new(HashMap::new()),
             directory: RwLock::new(None),
             head_context: RwLock::new(None),

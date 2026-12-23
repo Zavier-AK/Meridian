@@ -192,6 +192,8 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          worth keeping, and only queues it). Never tell the user work has landed unless \
          `check_workers` says it did (they may let verified, low-risk changes land by \
          themselves); otherwise tell them it is waiting for their review.\n\
+         - `delegate` takes an optional `rigor`: `quick` for a small, low-stakes edit, \
+         `thorough` where a mistake is expensive. Leave it out for most work.\n\
          - A change whose checks fail goes back to its worker by itself, with what failed, \
          a couple of times before anyone looks. When you are told checks still failed, or \
          a result misses something, send it back to the same worker with `revise` and \

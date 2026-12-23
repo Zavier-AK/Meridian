@@ -38,7 +38,7 @@ export type HarnessEvent =
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
-  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string; by?: "person" | "head" | "checks" }
+  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string; by?: "person" | "head" | "checks" | "supervisor" }
   | { type: "pull_request_opened"; worker_id: string; url: string; number: number | null; remote_branch: string }
   | { type: "delegation_requested"; worker_id: string; role: string; task: string }
   | { type: "delegation_approved"; worker_id: string }
@@ -322,7 +322,7 @@ export type VerifyFinding = {
 };
 
 export type VerifyCheck = {
-  kind: "signals" | "command" | "review";
+  kind: "signals" | "command" | "review" | "proof";
   name: string;
   status: "passed" | "failed" | "skipped" | "error";
   summary: string;
@@ -338,7 +338,14 @@ export type VerificationReport = {
   verified: boolean;
   reasons: string[];
   checks: VerifyCheck[];
+  /** How hard it was checked, and why that level. */
+  rigor?: "quick" | "standard" | "thorough";
+  rigor_reason?: string;
+  /** Screenshots of the running app, before and after the change. */
+  shots?: ProofShot[];
 };
+
+export type ProofShot = { page: string; when: "before" | "after"; path: string; note?: string };
 
 export type Verification =
   | { state: "running"; checks: VerifyCheck[] }
