@@ -46,12 +46,68 @@ pub(crate) async fn route_message(
                 .await;
         }
     }
+    Ok(answer(&config, route))
+}
+
+/// Where a routed message goes: only a quick question, and only when the person wants
+/// those in the side chat, leaves the head agent.
+fn answer(config: &settings::RouterSettings, route: Option<Route>) -> RouteAnswer {
     let to_side_chat = config.questions_to_side_chat
         && route
             .as_ref()
             .is_some_and(|r| r.lane == router::Lane::Question);
-    Ok(RouteAnswer {
+    RouteAnswer {
         route,
         to_side_chat,
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_core::router::{by_rules, Lane};
+
+    fn routed(text: &str) -> Option<Route> {
+        by_rules(text, &[])
+    }
+
+    #[test]
+    fn only_quick_questions_go_to_the_side_chat_and_only_when_wanted() {
+        let on = settings::RouterSettings::default();
+        let off = settings::RouterSettings {
+            questions_to_side_chat: false,
+            ..on.clone()
+        };
+        let question = routed("what does this regex do?");
+        assert_eq!(question.as_ref().map(|r| r.lane), Some(Lane::Question));
+        assert!(answer(&on, question.clone()).to_side_chat);
+        assert!(!answer(&off, question).to_side_chat);
+
+        // GitHub, CI and status stay with the head agent, whatever the setting.
+        for text in [
+            "any new PRs on the meridian repo?",
+            "is the build green?",
+            "what are the workers doing?",
+            "fix the bug in main.rs",
+            "",
+        ] {
+            assert!(!answer(&on, routed(text)).to_side_chat, "{text}");
+        }
+        // Unrouted (the model too slow, or routing off) is the head agent's.
+        assert!(!answer(&on, None).to_side_chat);
+    }
+
+    #[test]
+    fn the_answer_is_what_the_window_reads() {
+        let json = serde_json::to_value(answer(
+            &settings::RouterSettings::default(),
+            routed("what does this regex do?"),
+        ))
+        .unwrap();
+        assert_eq!(json["toSideChat"], true);
+        assert_eq!(json["route"]["lane"], "question");
+        let none =
+            serde_json::to_value(answer(&settings::RouterSettings::default(), None)).unwrap();
+        assert!(none["route"].is_null());
+    }
 }

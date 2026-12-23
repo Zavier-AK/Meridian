@@ -383,6 +383,12 @@ pub struct Limits {
     /// window to reset once that window is this many percent used. 0 never holds.
     #[serde(default = "default_hold_at_window_percent")]
     pub hold_at_window_percent: u8,
+    /// A worker whose role's subscription has used this many percent of its five-hour
+    /// window goes to the role's `fallback_role` instead, when that has clearly more
+    /// room: a local model, or another subscription well under. 0 never moves work
+    /// early (a rate-limited provider still sheds to the fallback).
+    #[serde(default = "default_shift_at_window_percent")]
+    pub shift_at_window_percent: u8,
     /// Seconds a worker may go without a sign of progress (three times as long while one
     /// of its tools runs) before it is stopped and given one more go. 0 never stops one
     /// for being quiet; a worker repeating the same call is still caught.
@@ -400,6 +406,10 @@ fn default_stall_secs() -> u64 {
 
 fn default_retry_after_secs() -> u64 {
     30
+}
+
+pub fn default_shift_at_window_percent() -> u8 {
+    80
 }
 
 pub fn default_hold_at_window_percent() -> u8 {
@@ -423,6 +433,7 @@ impl Default for Limits {
             hold_at_window_percent: default_hold_at_window_percent(),
             stall_secs: default_stall_secs(),
             retry_after_secs: default_retry_after_secs(),
+            shift_at_window_percent: default_shift_at_window_percent(),
         }
     }
 }

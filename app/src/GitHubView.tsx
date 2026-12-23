@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { BranchInfo, PullRequestSummary, PullRequestsView, RepoSummary, Worker } from "./types";
 
@@ -86,20 +86,24 @@ export default function GitHubView({
   const [newBranch, setNewBranch] = useState("");
 
   const path = repo?.path ?? null;
+  // The repository on screen now. A list that comes back after switching belongs to the
+  // one it was asked for: shown under another, its buttons would act on the wrong repo.
+  const shownPath = useRef(path);
+  shownPath.current = path;
 
   const loadBranches = useCallback(() => {
     if (path === null) return;
     invoke<BranchInfo[]>("github_branches", { repo: path })
-      .then(setBranches)
-      .catch((err) => setNotice({ ok: false, text: String(err) }));
+      .then((found) => shownPath.current === path && setBranches(found))
+      .catch((err) => shownPath.current === path && setNotice({ ok: false, text: String(err) }));
   }, [path]);
 
   const loadPrs = useCallback(() => {
     if (path === null) return;
     setPrError(null);
     invoke<PullRequestsView>("github_pull_requests", { repo: path })
-      .then(setPrs)
-      .catch((err) => setPrError(String(err)));
+      .then((found) => shownPath.current === path && setPrs(found))
+      .catch((err) => shownPath.current === path && setPrError(String(err)));
   }, [path]);
 
   useEffect(() => {
@@ -227,7 +231,7 @@ export default function GitHubView({
             </button>
           )}
           {web && (
-            <button onClick={() => void invoke("open_link", { url: web })}>Open on GitHub</button>
+            <button onClick={() => void invoke("open_link", { url: web }).catch(() => {})}>Open on GitHub</button>
           )}
         </div>
       </div>
@@ -371,7 +375,7 @@ export default function GitHubView({
                     <button disabled={busy !== null} onClick={() => void act("checkout_pr", undefined, pr.number)}>
                       Check out
                     </button>
-                    <button className="ghost" onClick={() => void invoke("open_link", { url: pr.url })}>
+                    <button className="ghost" onClick={() => void invoke("open_link", { url: pr.url }).catch(() => {})}>
                       Open
                     </button>
                   </div>

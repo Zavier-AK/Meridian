@@ -1,0 +1,11 @@
+id = "js-chunk-tests"
+title = "Write tests that pin down chunk()"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["javascript", "tests"]
+prompt = """
+array.js has no tests. Write chunk.test.js (runnable with `node chunk.test.js`, using \
+only Node's built-in assert) covering chunk(): even splits, a short last chunk, an \
+empty array, a size larger than the array, and an invalid size (0 or negative must \
+throw a RangeError). Don't change array.js.
+"""

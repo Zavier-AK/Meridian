@@ -94,6 +94,14 @@ impl Harness {
             worker_id: worker_id.to_string(),
         })
         .await;
+        self.record_queued(
+            worker_id,
+            &pending.role,
+            &task,
+            &pending.context_files,
+            None,
+        )
+        .await;
 
         let harness = Arc::clone(self);
         let worker_id = worker_id.to_string();
@@ -113,6 +121,27 @@ impl Harness {
             }
         });
         Ok(())
+    }
+
+    /// Say durably that approved work is waiting to start, so it isn't lost if Meridian
+    /// closes before it does. See [`HarnessEvent::WorkerQueued`].
+    pub(super) async fn record_queued(
+        &self,
+        worker_id: &str,
+        role: &str,
+        task: &str,
+        context_files: &[String],
+        plan_step: Option<(&str, &str)>,
+    ) {
+        self.record(HarnessEvent::WorkerQueued {
+            worker_id: worker_id.to_string(),
+            role: role.to_string(),
+            task: task.to_string(),
+            context_files: context_files.to_vec(),
+            plan_id: plan_step.map(|(plan, _)| plan.to_string()),
+            step_id: plan_step.map(|(_, step)| step.to_string()),
+        })
+        .await;
     }
 
     pub async fn decline_delegation(&self, worker_id: &str, reason: &str) -> Result<()> {
@@ -207,6 +236,62 @@ impl Harness {
         }
     }
 
+    /// Send a worker to its role's fallback when the role's subscription is nearly spent
+    /// and the fallback clearly has more room. See [`crate::allowance`].
+    async fn route_by_allowance(&self, worker_id: &str, role_name: String) -> String {
+        use crate::allowance;
+        let (role, fallback, shift_at) = {
+            let registry = self.registry.read().await;
+            let Some(role) = registry.roles.get(&role_name).cloned() else {
+                return role_name;
+            };
+            let fallback = role
+                .fallback_role
+                .as_ref()
+                .and_then(|name| registry.roles.get(name).map(|r| (name.clone(), r.clone())));
+            (role, fallback, registry.limits.shift_at_window_percent)
+        };
+        let Some((fallback_name, fallback)) = fallback else {
+            return role_name;
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let used = |meter: &allowance::Meter| {
+            let provider = match meter {
+                allowance::Meter::Subscription(p) => Some(*p),
+                _ => None,
+            };
+            async move {
+                match provider {
+                    Some(p) => self
+                        .provider_windows(p)
+                        .await
+                        .and_then(|w| allowance::five_hour_used(&w, now)),
+                    None => None,
+                }
+            }
+        };
+        let (from, to) = (allowance::meter(&role), allowance::meter(&fallback));
+        if !matches!(from, allowance::Meter::Subscription(_)) || shift_at == 0 {
+            return role_name;
+        }
+        let from_used = used(&from).await;
+        let to_used = used(&to).await;
+        match allowance::shift(&from, from_used, &to, to_used, shift_at) {
+            Some(reason) => {
+                tracing::info!("{role_name} → {fallback_name}: {reason}");
+                self.record(HarnessEvent::WorkerRouted {
+                    worker_id: worker_id.to_string(),
+                    from: role_name,
+                    to: fallback_name.clone(),
+                    reason,
+                })
+                .await;
+                fallback_name
+            }
+            None => role_name,
+        }
+    }
+
     /// Run one worker to completion.
     ///
     /// Never held for the usage window: the caller is waiting on the answer, and a tool
@@ -291,6 +376,7 @@ impl Harness {
         may_hold: bool,
     ) -> Result<WorkerRecord> {
         let role_name = self.resolve_role(requested_role).await?;
+        let role_name = self.route_by_allowance(&worker_id, role_name).await;
         self.check_budget().await?;
         // Cloned out of the lock: the worker runs for minutes and must not hold it.
         let role = self.registry.read().await.get(&role_name)?.clone();
@@ -311,17 +397,42 @@ impl Harness {
         })
         .await;
 
+        let mut closed = self.closed.subscribe();
         if may_hold {
-            self.hold_for_window(&worker_id, &role_name, &role, task, &mut stopped)
-                .await;
+            self.hold_for_window(
+                &worker_id,
+                &role_name,
+                &role,
+                task,
+                &mut stopped,
+                &mut closed,
+            )
+            .await;
         }
 
         // At most so many run at once; the rest stay queued until one finishes. Stopping a
-        // queued worker stops the wait too.
+        // queued worker stops the wait too, and so does closing the project.
         let _slot = tokio::select! {
             permit = Arc::clone(&self.worker_slots).acquire_owned() => permit.ok(),
             _ = stopped.wait_for(|stop| *stop) => None,
+            _ = closed.wait_for(|closed| *closed) => None,
         };
+        // Stopped while held or queued: it never started, so nothing is prepared for it.
+        // A worktree's setup can take minutes, and would only be thrown away along with an
+        // empty branch left behind.
+        if *stopped.borrow() {
+            return Ok(self
+                .stopped_before_start(&worker_id, &role_name, task)
+                .await);
+        }
+        // The project closed before it started: nothing is recorded, so the next open of
+        // the project finds it still queued (or held) and picks it up from there.
+        if self.is_closed() {
+            self.cancels.write().await.remove(&worker_id);
+            self.approved.write().await.remove(&worker_id);
+            let record = self.worker(&worker_id).await;
+            return record.context("the worker's record went missing");
+        }
         let (timeout_mins, stall_secs) = {
             let limits = &self.registry.read().await.limits;
             (limits.worker_timeout_mins, limits.stall_secs)
@@ -424,7 +535,7 @@ impl Harness {
                 _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
                 // A CLI that hangs would otherwise hold its slot, and its worktree, for
                 // good. Dropping the future kills it, as a stop does.
-                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins.saturating_mul(60))) => {
                     Ok(timed_out_outcome(timeout_mins))
                 }
                 // Long before that, a worker that has gone quiet or is going round in
@@ -445,11 +556,6 @@ impl Harness {
             outcome
         };
         self.cancels.write().await.remove(&worker_id);
-        // Announced before `WorkerFinished`, which carries only `is_error`: without this a
-        // stopped worker would be indistinguishable from a failed one.
-        if matches!(&outcome, Ok(o) if o.cancelled) {
-            self.set_status(&worker_id, WorkerStatus::Cancelled).await;
-        }
 
         // A backend that failed to launch is still a finished worker, not a lost one.
         let outcome = match outcome {
@@ -540,7 +646,19 @@ impl Harness {
                 recovery::RECOVERY_NOTE
             );
         }
+        // The record is final before anything reads it as over: a status of Cancelled set
+        // while the branch was still being committed showed a stopped worker with no
+        // summary, no diff and no error to whatever polled it in between.
         self.upsert(record.clone()).await;
+        // Announced before `WorkerFinished`, which carries only `is_error`: without this a
+        // stopped worker would be indistinguishable from a failed one.
+        if outcome.cancelled {
+            self.record(HarnessEvent::WorkerStatusChanged {
+                worker_id: worker_id.clone(),
+                status: WorkerStatus::Cancelled,
+            })
+            .await;
+        }
 
         self.record(HarnessEvent::WorkerFinished {
             worker_id: worker_id.clone(),
@@ -555,6 +673,44 @@ impl Harness {
         }
 
         Ok(record)
+    }
+
+    /// A worker stopped before it started: cancelled, with nothing to show.
+    async fn stopped_before_start(
+        &self,
+        worker_id: &str,
+        role_name: &str,
+        task: &str,
+    ) -> WorkerRecord {
+        self.cancels.write().await.remove(worker_id);
+        let outcome = stopped_outcome();
+        let record = WorkerRecord {
+            id: worker_id.to_string(),
+            role: role_name.to_string(),
+            status: WorkerStatus::Cancelled,
+            task: task.to_string(),
+            summary: outcome.text.clone(),
+            usage: Usage::default(),
+            diff: None,
+            branch: None,
+            is_error: true,
+        };
+        // Final before it reads as over, as for a worker stopped mid-run.
+        self.upsert(record.clone()).await;
+        self.record(HarnessEvent::WorkerStatusChanged {
+            worker_id: worker_id.to_string(),
+            status: WorkerStatus::Cancelled,
+        })
+        .await;
+        self.record(HarnessEvent::WorkerFinished {
+            worker_id: worker_id.to_string(),
+            summary: outcome.text,
+            usage: Usage::default(),
+            diff: None,
+            is_error: true,
+        })
+        .await;
+        record
     }
 
     /// Put a worker's finished change in front of the person, as a native subagent's
@@ -575,7 +731,8 @@ impl Harness {
     ///
     /// Only workers that change files are held: reviews and tests are light, and the
     /// merge gate waits on them. Returns when the window resets, when the person starts
-    /// the worker by hand, or when it is stopped (the caller notices that itself).
+    /// the worker by hand, or when it is stopped or the project closes (the caller notices
+    /// those itself).
     async fn hold_for_window(
         &self,
         worker_id: &str,
@@ -583,13 +740,17 @@ impl Harness {
         role: &crate::roles::Role,
         task: &str,
         stopped: &mut tokio::sync::watch::Receiver<bool>,
+        closed: &mut tokio::sync::watch::Receiver<bool>,
     ) {
         use crate::roles::Isolation;
-        if !matches!(role.isolation, Isolation::Worktree | Isolation::Shared) {
+        // Held when Meridian last closed: held again, for what is left of that hold.
+        let restored = self.restored_holds.write().await.remove(worker_id);
+        if restored.is_none() && !matches!(role.isolation, Isolation::Worktree | Isolation::Shared)
+        {
             return;
         }
         let threshold = self.registry.read().await.limits.hold_at_window_percent;
-        if threshold == 0 {
+        if restored.is_none() && threshold == 0 {
             return;
         }
         let release = Arc::new(tokio::sync::Notify::new());
@@ -598,8 +759,32 @@ impl Harness {
             .await
             .insert(worker_id.to_string(), Arc::clone(&release));
 
+        // Released, stopped or closed: no more holding.
+        let mut over = false;
+        if let Some((reason, until)) = restored {
+            let now = time::OffsetDateTime::now_utc().unix_timestamp();
+            if until > now {
+                self.set_status(worker_id, WorkerStatus::Held).await;
+                self.record(HarnessEvent::WorkerHeld {
+                    worker_id: worker_id.to_string(),
+                    role: role_name.to_string(),
+                    task: task.to_string(),
+                    reason,
+                    until,
+                })
+                .await;
+                let wait = std::time::Duration::from_secs((until - now) as u64 + 30);
+                tokio::select! {
+                    _ = tokio::time::sleep(wait) => {}
+                    _ = release.notified() => over = true,
+                    _ = stopped.wait_for(|stop| *stop) => over = true,
+                    _ = closed.wait_for(|closed| *closed) => over = true,
+                }
+            }
+        }
+
         let provider = role.provider.as_str();
-        loop {
+        while !over && threshold > 0 {
             let now = time::OffsetDateTime::now_utc().unix_timestamp();
             let Some((used, until)) = self
                 .provider_windows(provider)
@@ -630,12 +815,16 @@ impl Harness {
             let wait = std::time::Duration::from_secs((until - now).max(0) as u64 + 30);
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
-                _ = release.notified() => break,
-                _ = stopped.wait_for(|stop| *stop) => break,
+                _ = release.notified() => over = true,
+                _ = stopped.wait_for(|stop| *stop) => over = true,
+                _ = closed.wait_for(|closed| *closed) => over = true,
             }
         }
 
+        // Closed while held: it stays held as far as the event log knows, so the next
+        // open holds it again.
         if self.holds.write().await.remove(worker_id).is_some()
+            && !self.is_closed()
             && self
                 .worker(worker_id)
                 .await
@@ -753,6 +942,8 @@ impl Harness {
         })
         .await;
         self.approved.write().await.insert(worker_id.clone());
+        self.record_queued(&worker_id, &resolved, task, &context_files, None)
+            .await;
 
         let harness = Arc::clone(self);
         let id = worker_id.clone();

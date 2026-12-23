@@ -79,21 +79,33 @@ export default function Inbox({
   const needs = items.filter((item) => item.kind !== "held").length;
   const held = items.length - needs;
   const [merging, setMerging] = useState<{ done: number; of: number } | null>(null);
+  const [mergeError, setMergeError] = useState<string | null>(null);
 
   // Triage: what blocks an agent first, then what needs judgment, then what only needs a yes.
   const sorted = [...items].sort((a, b) => ORDER[a.kind] - ORDER[b.kind] || (a.rank ?? 0) - (b.rank ?? 0));
   const shown = sorted.filter((item) => filter === "all" || item.category === filter);
   const safe = shown.filter((item) => item.safeMerge);
 
-  // One at a time: each merge moves the branch the next one lands on.
+  // One at a time: each merge moves the branch the next one lands on. One that fails
+  // stops the batch (the next would land on a branch nobody expected) and says why;
+  // the button comes back either way instead of staying stuck on "Merging…".
   const mergeSafe = async () => {
-    const batch = safe.map((item) => item.safeMerge!);
+    const batch = safe.map((item) => ({ title: item.title, merge: item.safeMerge! }));
+    setMergeError(null);
     setMerging({ done: 0, of: batch.length });
-    for (let i = 0; i < batch.length; i++) {
-      await batch[i]();
-      setMerging({ done: i + 1, of: batch.length });
+    try {
+      for (let i = 0; i < batch.length; i++) {
+        try {
+          await batch[i].merge();
+        } catch (err) {
+          setMergeError(`Stopped at "${batch[i].title}": ${err instanceof Error ? err.message : String(err)}`);
+          return;
+        }
+        setMerging({ done: i + 1, of: batch.length });
+      }
+    } finally {
+      setMerging(null);
     }
-    setMerging(null);
   };
   const count = (f: Filter) => items.filter((item) => f === "all" || item.category === f).length;
   // The first item starts open, so the most urgent thing is one glance away.
@@ -131,6 +143,11 @@ export default function Inbox({
               Merge all {merging ? merging.of : safe.length}
             </button>
           </div>
+        )}
+        {mergeError && (
+          <p className="inbox-batch-error error" role="alert">
+            {mergeError}
+          </p>
         )}
 
         <ul className="inbox-list">

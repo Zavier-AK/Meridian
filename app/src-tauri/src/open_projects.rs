@@ -48,13 +48,70 @@ impl OpenProjects {
         self
     }
 
-    /// Only the projects whose folders are still there.
-    pub fn existing(mut self) -> Self {
-        self.projects.retain(|p| Path::new(p).is_dir());
-        let projects = &self.projects;
-        self.active = self.active.filter(|a| projects.contains(a));
-        self
+    /// Only the projects whose folders are still there, each spelled the way the app
+    /// keys it (see [`crate::commands::sessions::project_key`]) and listed once.
+    ///
+    /// Without the respelling, an entry saved under another spelling (a symlink, a
+    /// trailing slash, a folder since moved behind a link) opened under its canonical
+    /// key, was saved again under that key beside the old one, and closing the project
+    /// removed only one of them: it came back at every launch.
+    ///
+    /// A project on a drive that isn't connected (`/Volumes/<drive>/…` is not there at
+    /// all) is kept: it is tried at the next launch rather than forgotten for good.
+    pub fn existing(self) -> Self {
+        let key = crate::commands::sessions::project_key;
+        let mut projects: Vec<String> = Vec::new();
+        for p in &self.projects {
+            let path = Path::new(p);
+            let kept = if path.is_dir() {
+                key(p)
+            } else if on_missing_volume(path) {
+                p.clone()
+            } else {
+                continue;
+            };
+            if !projects.contains(&kept) {
+                projects.push(kept);
+            }
+        }
+        let active = self
+            .active
+            .map(|a| key(&a))
+            .filter(|a| projects.contains(a));
+        Self { projects, active }
     }
+}
+
+/// The root of the removable or network drive `path` is on, from where such drives are
+/// mounted: `/Volumes/<drive>` on a Mac, `/media/<user>/<drive>`, `/run/media/<user>/<drive>`
+/// or `/mnt/<drive>` on Linux.
+fn volume_root(path: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts = path.components();
+    if parts.next() != Some(Component::RootDir) {
+        return None;
+    }
+    let names: Vec<&std::ffi::OsStr> = parts
+        .take(5)
+        .map_while(|c| match c {
+            Component::Normal(name) => Some(name),
+            _ => None,
+        })
+        .collect();
+    let depth = match names.as_slice() {
+        [first, _, _, ..] if *first == "Volumes" || *first == "mnt" => 2,
+        [first, _, _, _, ..] if *first == "media" => 3,
+        [run, media, _, _, _, ..] if *run == "run" && *media == "media" => 4,
+        _ => return None,
+    };
+    let mut root = PathBuf::from("/");
+    root.extend(&names[..depth]);
+    Some(root)
+}
+
+/// `path` is on a drive that isn't there right now.
+fn on_missing_volume(path: &Path) -> bool {
+    volume_root(path).is_some_and(|root| !root.exists())
 }
 
 /// One change to the file at a time: a read, a change and a write, so two saves made at
@@ -86,13 +143,7 @@ pub fn load_from(path: &Path) -> OpenProjects {
 }
 
 pub fn save_to(path: &Path, open: &OpenProjects) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    let text = serde_json::to_string_pretty(open).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
-    std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    crate::atomic::write_json(path, open)
 }
 
 #[cfg(test)]
@@ -149,7 +200,11 @@ mod tests {
             active: Some(gone),
         };
         let after = before.existing();
-        assert_eq!(after.projects, vec![here]);
+        // Kept as its key: on a Mac the temporary folder is behind a symlink.
+        assert_eq!(
+            after.projects,
+            vec![crate::commands::sessions::project_key(&here)]
+        );
         assert_eq!(after.active, None);
     }
 
@@ -189,5 +244,67 @@ mod tests {
         assert_eq!(load_from(&path), open);
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(load_from(&path), OpenProjects::default());
+    }
+
+    #[test]
+    fn a_project_on_a_drive_that_is_not_connected_is_kept() {
+        assert_eq!(
+            volume_root(Path::new("/Volumes/Work SSD/code/app")),
+            Some(PathBuf::from("/Volumes/Work SSD"))
+        );
+        assert_eq!(
+            volume_root(Path::new("/media/me/usb/proj")),
+            Some(PathBuf::from("/media/me/usb"))
+        );
+        assert_eq!(
+            volume_root(Path::new("/run/media/me/usb/proj")),
+            Some(PathBuf::from("/run/media/me/usb"))
+        );
+        assert_eq!(
+            volume_root(Path::new("/mnt/nas/proj")),
+            Some(PathBuf::from("/mnt/nas"))
+        );
+        // The drive itself is never a project folder worth keeping this way, and an
+        // ordinary folder is not on a drive at all.
+        assert_eq!(volume_root(Path::new("/Volumes/Work SSD")), None);
+        assert_eq!(volume_root(Path::new("/Users/me/code/app")), None);
+        assert_eq!(volume_root(Path::new("relative/Volumes/x/y")), None);
+
+        let gone = "/Volumes/meridian-test-drive-that-is-not-there/app".to_string();
+        let kept = OpenProjects {
+            projects: vec![gone.clone()],
+            active: Some(gone.clone()),
+        }
+        .existing();
+        assert_eq!(kept.projects, vec![gone.clone()]);
+        assert_eq!(kept.active, Some(gone));
+    }
+
+    #[test]
+    fn two_spellings_of_one_folder_are_one_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("my project ✨");
+        std::fs::create_dir(&real).unwrap();
+        let canonical = real.canonicalize().unwrap().display().to_string();
+        let mut spellings = vec![
+            real.display().to_string(),
+            format!("{}/", real.display()),
+            dir.path().join("my project ✨/./").display().to_string(),
+        ];
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            spellings.push(link.display().to_string());
+        }
+        let open = OpenProjects {
+            active: Some(spellings[1].clone()),
+            projects: spellings,
+        }
+        .existing();
+        assert_eq!(open.projects, vec![canonical.clone()]);
+        assert_eq!(open.active, Some(canonical.clone()));
+        // And closing it, by its key, forgets it for good.
+        assert!(open.without(&canonical).projects.is_empty());
     }
 }

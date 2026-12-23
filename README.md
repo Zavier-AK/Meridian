@@ -123,7 +123,8 @@ git clone https://github.com/Zavier-AK/Meridian.git && cd Meridian
 That builds Meridian and installs it in Applications, so from then on it opens from
 Launchpad, Spotlight or the Dock. **To update, run `./scripts/install-mac.sh` again**: it
 switches to the latest main, rebuilds and reinstalls. Working on Meridian itself? `cd app &&
-npm install && npm run tauri dev` runs it with live reload instead.
+npm install && npm run tauri dev` runs it with live reload instead, and `npm test` runs the
+window's tests (no shell needed).
 
 It opens straight into a chat in its home folder. To work on a project, press **+** in the
 sidebar and pick its folder; if it isn't a git repository or has no fleet
@@ -173,6 +174,8 @@ your OpenRouter key and nothing else.
   [plugins](docs/GUIDE.md#plugins),
   [sign-in problems](docs/GUIDE.md#when-claudes-sign-in-fails).
 - **[Project status](docs/STATUS.md)** — what's verified, what isn't, and what's next.
+- **[Behaviour evals](evals/README.md)** — a frozen task set and `harness-cli eval`, to
+  measure what a change to prompts, routing or the fleet does to pass rate and cost.
 
 Formerly *local-harness*: the crates and on-disk names (`.harness/`, `harness/…` branches)
 keep the old name so existing projects carry on working.

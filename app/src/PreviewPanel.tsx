@@ -121,15 +121,16 @@ export default function PreviewPanel({
   useLayoutEffect(() => {
     shouldShow.current = active && !obscured;
     if (!shouldShow.current) {
-      void invoke("set_preview_visible", { visible: false });
+      void invoke("set_preview_visible", { visible: false }).catch(() => {});
       return;
     }
 
     const nextBounds = bounds();
     if (nextBounds) {
-      void ensurePreview(nextBounds).then(() =>
-        invoke("set_preview_visible", { visible: shouldShow.current }),
-      );
+      // A preview that can't be made says why in the panel; nothing else to do here.
+      void ensurePreview(nextBounds)
+        .then(() => invoke("set_preview_visible", { visible: shouldShow.current }))
+        .catch(() => {});
     }
   }, [active, obscured, bounds, ensurePreview]);
 
@@ -144,9 +145,9 @@ export default function PreviewPanel({
         const nextBounds = bounds();
         if (!nextBounds || !shouldShow.current) return;
         if (created.current) {
-          void invoke("set_preview_bounds", { bounds: nextBounds });
+          void invoke("set_preview_bounds", { bounds: nextBounds }).catch(() => {});
         } else {
-          void ensurePreview(nextBounds);
+          void ensurePreview(nextBounds).catch(() => {});
         }
       });
     };
@@ -161,6 +162,17 @@ export default function PreviewPanel({
       window.removeEventListener("resize", syncBounds);
     };
   }, [bounds, ensurePreview]);
+
+  // The native preview paints above the page, so it must not outlive the panel: gone
+  // with it (a project closing, the window recovering from an error), it is hidden.
+  useEffect(
+    () => () => {
+      // One still being made hides itself when it lands.
+      shouldShow.current = false;
+      if (created.current) void invoke("set_preview_visible", { visible: false }).catch(() => {});
+    },
+    [],
+  );
 
   async function navigate(nextAddress: string) {
     addressRef.current = nextAddress;

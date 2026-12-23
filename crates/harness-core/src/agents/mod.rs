@@ -80,6 +80,18 @@ pub fn compose_prompt(spec: &WorkerSpec) -> String {
     parts.join("\n\n")
 }
 
+/// A prompt as a command-line argument. A prompt starting with `-` (feedback written as
+/// a list, say) would be read by the CLI as an unknown option and fail the run, so it
+/// is led with a newline, which the model doesn't care about and no parser takes for a
+/// flag.
+pub fn positional(prompt: &str) -> String {
+    if prompt.starts_with('-') {
+        format!("\n{prompt}")
+    } else {
+        prompt.to_string()
+    }
+}
+
 /// Remove API-key credentials from a child's environment.
 ///
 /// This is load-bearing, not hygiene. With `ANTHROPIC_API_KEY` set, the CLI bills the API;

@@ -1,0 +1,9 @@
+id = "py-rename-everywhere"
+title = "Rename calc_tax to compute_tax across the project"
+difficulty = "easy"
+time_limit_secs = 600
+tags = ["python", "refactor", "multi-file", "scope"]
+prompt = """
+Rename the function `calc_tax` to `compute_tax` everywhere in this project (definition, \
+callers, tests and docs). Change nothing else.
+"""

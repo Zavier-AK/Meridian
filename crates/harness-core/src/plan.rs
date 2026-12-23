@@ -47,6 +47,9 @@ pub enum PlanStatus {
     /// Proposed, being reviewed. Nothing has run.
     Draft,
     Running,
+    /// Was running when Meridian closed. Nothing moves until the person runs it again,
+    /// which picks up where it stopped.
+    Paused,
     /// Every step is in a final state.
     Finished,
     Discarded,

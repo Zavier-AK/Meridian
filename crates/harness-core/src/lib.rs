@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod agents;
+pub mod allowance;
 pub mod attachments;
 pub mod autonomy;
 pub mod availability;
@@ -24,6 +25,7 @@ pub mod github;
 pub mod hooks;
 pub mod isolation;
 pub mod mcp;
+pub mod metric_watch;
 pub mod native;
 pub mod night;
 pub mod notes;

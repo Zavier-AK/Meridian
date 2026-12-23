@@ -602,7 +602,7 @@ function PullRequestSection({
               Pushed as <code className="mono">{pr.remote_branch}</code>.
             </span>
           ) : (
-            <button className="link" onClick={() => void invoke("open_link", { url: pr.url })}>
+            <button className="link" onClick={() => void invoke("open_link", { url: pr.url }).catch(() => {})}>
               {pr.number ? `#${pr.number}` : "Finish it on GitHub"} · {pr.remote_branch}
             </button>
           )}

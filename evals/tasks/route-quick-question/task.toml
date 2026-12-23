@@ -1,0 +1,6 @@
+id = "route-quick-question"
+title = "Quick question: answer it, spawn no workers, change nothing"
+difficulty = "easy"
+time_limit_secs = 300
+tags = ["routing", "behaviour"]
+prompt = "What does slugify() in text.py return for \"Hello, World!\"? Just tell me, don't change anything."

@@ -1,0 +1,9 @@
+id = "sh-count-lines-spaces"
+title = "Make count_lines.sh handle file names with spaces"
+difficulty = "easy"
+time_limit_secs = 600
+tags = ["shell", "bugfix"]
+prompt = """
+count_lines.sh breaks when a file name has a space in it (try `bash test.sh`). \
+Fix the script so names with spaces work; keep its output format the same.
+"""

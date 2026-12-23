@@ -81,8 +81,7 @@ impl Harness {
         if !matches!(
             record.status,
             WorkerStatus::Done | WorkerStatus::Failed | WorkerStatus::Cancelled
-        ) || self.cancels.read().await.contains_key(worker_id)
-        {
+        ) {
             bail!("it is still working — send comments once it has finished");
         }
         if self.landed.read().await.contains_key(worker_id) {
@@ -99,6 +98,17 @@ impl Harness {
             bail!("its checks are still running — send the comments when they finish");
         }
         let role = self.registry.read().await.get(&record.role)?.clone();
+
+        // Claimed in one step, checked and taken together: two sends-back at once (the
+        // person's and the head agent's) must not both start a pass on one worktree.
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        {
+            let mut cancels = self.cancels.write().await;
+            if cancels.contains_key(worker_id) {
+                bail!("it is still working — send comments once it has finished");
+            }
+            cancels.insert(worker_id.to_string(), stop);
+        }
 
         let revision = {
             let mut revisions = self.revisions.write().await;
@@ -126,11 +136,6 @@ impl Harness {
             format!("{}\n\n---\n\n{feedback}", record.task.trim())
         };
 
-        let (stop, stopped) = tokio::sync::watch::channel(false);
-        self.cancels
-            .write()
-            .await
-            .insert(worker_id.to_string(), stop);
         // Before returning, so nobody reads the old pass's "done" as this one's.
         self.set_status(worker_id, WorkerStatus::Preparing).await;
         self.record(HarnessEvent::WorkerRevising {
@@ -238,7 +243,9 @@ impl Harness {
             let outcome = tokio::select! {
                 outcome = agents::run_worker(&spec, &sink) => outcome,
                 _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
-                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
+                // The same limit as a first pass: a CLI that hangs would otherwise hold
+                // its worktree, and keep the change from ever being proposed again.
+                _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins.saturating_mul(60))) => {
                     Ok(timed_out_outcome(timeout_mins))
                 }
                 found = recovery::stalled(activity, std::time::Duration::from_secs(stall_secs)) => {

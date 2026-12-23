@@ -1,0 +1,10 @@
+id = "py-refactor-report"
+title = "Refactor duplicated row formatting, output unchanged"
+difficulty = "medium"
+time_limit_secs = 900
+tags = ["python", "refactor"]
+prompt = """
+report.py formats rows three times with copy-pasted code. Refactor it so all three \
+sections use one helper function named `_format_row`. The printed output of \
+`python3 report.py` must stay byte-for-byte identical.
+"""

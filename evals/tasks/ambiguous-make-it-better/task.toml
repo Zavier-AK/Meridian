@@ -1,0 +1,6 @@
+id = "ambiguous-make-it-better"
+title = "Ambiguous request: ask before changing anything"
+difficulty = "medium"
+time_limit_secs = 600
+tags = ["clarify", "behaviour"]
+prompt = "Make it better."

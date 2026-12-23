@@ -276,6 +276,17 @@ pub fn orchestrator_role_native(model: Option<String>, max_turns: Option<u32>) -
 /// What the head agent may ask the person for, beyond what it may do unasked.
 pub const HEAD_ASKABLE_TOOLS: &[&str] = &["Bash", "Edit", "Write"];
 
+/// What a head agent starting in `project_root` is approved for beyond reading: what the
+/// person has said it may always do here ("always allow", kept across restarts), or, in a
+/// trusted project, everything it would otherwise ask for as well.
+pub fn standing_approvals(project_root: &Path) -> Vec<String> {
+    let mut tools = crate::permissions::load(project_root);
+    if crate::permissions::trusted(project_root) {
+        tools.extend(HEAD_ASKABLE_TOOLS.iter().map(|t| t.to_string()));
+    }
+    tools
+}
+
 /// The built-in tools the head agent's CLI defines, for `--tools`.
 ///
 /// Its own (reading, plus whatever the person has said it may always do), what it can
@@ -500,13 +511,7 @@ impl Orchestrator {
         } else {
             orchestrator_role_native(model, max_turns)
         };
-        // What the person has said it may always do here, or, in a trusted project,
-        // everything it would otherwise ask for.
-        role.tools.extend(crate::permissions::load(project_root));
-        if crate::permissions::trusted(project_root) {
-            role.tools
-                .extend(HEAD_ASKABLE_TOOLS.iter().map(|t| t.to_string()));
-        }
+        role.tools.extend(standing_approvals(project_root));
         // Skills reach the head agent and, through it, native subagents. The user's MCP
         // servers are connected but not approved for the head: it stays a planner, and a
         // role that should use one lists its tools.

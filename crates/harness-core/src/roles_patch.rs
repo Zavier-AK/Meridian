@@ -19,7 +19,7 @@ pub fn apply_role_patches(source: &str, patches: &[RoleModelPatch]) -> Result<St
         let header = format!("[roles.{}]", patch.role_name);
         let start = lines
             .iter()
-            .position(|line| line.trim() == header)
+            .position(|line| is_header(line, &header))
             .with_context(|| format!("roles.toml has no table `{header}`"))?;
         let end = lines[start + 1..]
             .iter()
@@ -64,10 +64,7 @@ pub fn apply_role_patches(source: &str, patches: &[RoleModelPatch]) -> Result<St
         }
     }
 
-    let mut patched = lines.join("\n");
-    if had_trailing_newline {
-        patched.push('\n');
-    }
+    let patched = finish(&lines, source, had_trailing_newline);
     RoleRegistry::from_toml(&patched).context("validating updated roles.toml")?;
     Ok(patched)
 }
@@ -86,7 +83,7 @@ pub fn apply_tools_patch(source: &str, role_name: &str, tools: &[String]) -> Res
     let header = format!("[roles.{role_name}]");
     let start = lines
         .iter()
-        .position(|line| line.trim() == header)
+        .position(|line| is_header(line, &header))
         .with_context(|| format!("roles.toml has no table `{header}`"))?;
 
     collapse_array(&mut lines, start, "tools");
@@ -101,10 +98,7 @@ pub fn apply_tools_patch(source: &str, role_name: &str, tools: &[String]) -> Res
     .to_string();
     set_raw_field(&mut lines, start, end, "tools", &encoded)?;
 
-    let mut patched = lines.join("\n");
-    if had_trailing_newline {
-        patched.push('\n');
-    }
+    let patched = finish(&lines, source, had_trailing_newline);
     RoleRegistry::from_toml(&patched).context("validating updated roles.toml")?;
     Ok(patched)
 }
@@ -113,23 +107,70 @@ pub fn apply_tools_patch(source: &str, role_name: &str, tools: &[String]) -> Res
 /// written in its place does not leave the old entries dangling.
 fn collapse_array(lines: &mut Vec<String>, start: usize, key: &str) {
     let end = table_end(lines, start);
-    if let Some(index) = find_field(lines, start, end, key) {
-        let closes = |line: &str| {
-            let code = match inline_comment(line) {
-                Some(comment) => &line[..line.len() - comment.trim_start().len()],
-                None => line,
-            };
-            code.contains(']')
-        };
-        if !closes(&lines[index]) {
-            while index + 1 < lines.len() && !closes(&lines[index + 1]) {
-                lines.remove(index + 1);
-            }
-            if index + 1 < lines.len() {
-                lines.remove(index + 1);
-            }
+    let Some(index) = find_field(lines, start, end, key) else {
+        return;
+    };
+    let mut depth = bracket_depth(&lines[index]);
+    while depth > 0 && index + 1 < lines.len() {
+        depth += bracket_depth(&lines[index + 1]);
+        lines.remove(index + 1);
+    }
+}
+
+/// How many more `[` than `]` a line opens, outside strings and comments.
+fn bracket_depth(line: &str) -> i32 {
+    let mut depth = 0;
+    scan(line, |c| match c {
+        '[' => depth += 1,
+        ']' => depth -= 1,
+        _ => {}
+    });
+    depth
+}
+
+/// Walk a line of TOML, calling `code` with each character outside strings, and return
+/// where a comment starts, if one does. Basic strings take escapes; literal ones don't.
+fn scan(line: &str, mut code: impl FnMut(char)) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (index, character) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, character) {
+            (Some('"'), '\\') => escaped = true,
+            (Some(open), c) if c == open => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(character),
+            (None, '#') => return Some(index),
+            (None, c) => code(c),
         }
     }
+    None
+}
+
+/// Whether `line` is the table header `header`, a comment after it allowed.
+fn is_header(line: &str, header: &str) -> bool {
+    let code = match scan(line, |_| {}) {
+        Some(at) => &line[..at],
+        None => line,
+    };
+    code.trim() == header
+}
+
+/// The lines back as a file, with the line ending the file had.
+fn finish(lines: &[String], source: &str, trailing_newline: bool) -> String {
+    let newline = if source.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut patched = lines.join(newline);
+    if trailing_newline {
+        patched.push_str(newline);
+    }
+    patched
 }
 
 /// What the app's Checks and limits panel sets: the `[verify]` and `[limits]` blocks.
@@ -149,6 +190,8 @@ pub struct ChecksPatch {
     pub budget_tokens_5h: Option<u64>,
     #[serde(default = "crate::roles::default_hold_at_window_percent")]
     pub hold_at_window_percent: u8,
+    #[serde(default = "crate::roles::default_shift_at_window_percent")]
+    pub shift_at_window_percent: u8,
 }
 
 impl ChecksPatch {
@@ -165,6 +208,7 @@ impl ChecksPatch {
             worker_timeout_mins: registry.limits.worker_timeout_mins,
             budget_tokens_5h: registry.limits.budget_tokens_5h,
             hold_at_window_percent: registry.limits.hold_at_window_percent,
+            shift_at_window_percent: registry.limits.shift_at_window_percent,
         }
     }
 }
@@ -275,11 +319,20 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
             &patch.hold_at_window_percent.to_string(),
         )?;
     }
-
-    let mut patched = lines.join("\n");
-    if had_trailing_newline {
-        patched.push('\n');
+    let end = table_end(&lines, start);
+    if patch.shift_at_window_percent == crate::roles::default_shift_at_window_percent() {
+        remove_field(&mut lines, start, end, "shift_at_window_percent");
+    } else {
+        set_raw_field(
+            &mut lines,
+            start,
+            end,
+            "shift_at_window_percent",
+            &patch.shift_at_window_percent.to_string(),
+        )?;
     }
+
+    let patched = finish(&lines, source, had_trailing_newline);
     RoleRegistry::from_toml(&patched).context("validating updated roles.toml")?;
     Ok(patched)
 }
@@ -294,7 +347,7 @@ pub fn apply_checks_patch_file(path: &Path, patch: &ChecksPatch) -> Result<()> {
 /// The line of a top-level `[name]` table, adding it at the end if there is none.
 fn section(lines: &mut Vec<String>, name: &str) -> usize {
     let header = format!("[{name}]");
-    if let Some(index) = lines.iter().position(|line| line.trim() == header) {
+    if let Some(index) = lines.iter().position(|line| is_header(line, &header)) {
         return index;
     }
     if lines.last().is_some_and(|l| !l.trim().is_empty()) {
@@ -397,21 +450,7 @@ fn find_field(lines: &[String], table_start: usize, table_end: usize, key: &str)
 }
 
 fn inline_comment(line: &str) -> Option<String> {
-    let mut quoted = false;
-    let mut escaped = false;
-    for (index, character) in line.char_indices() {
-        if escaped {
-            escaped = false;
-            continue;
-        }
-        match character {
-            '\\' if quoted => escaped = true,
-            '"' => quoted = !quoted,
-            '#' if !quoted => return Some(format!(" {}", line[index..].trim_start())),
-            _ => {}
-        }
-    }
-    None
+    scan(line, |_| {}).map(|index| format!(" {}", line[index..].trim_start()))
 }
 
 pub fn apply_role_patches_file(path: &Path, patches: &[RoleModelPatch]) -> Result<()> {
@@ -642,6 +681,7 @@ provider_opts = { model_provider = "lmstudio" }
             worker_timeout_mins: 45,
             budget_tokens_5h: Some(2_000_000),
             hold_at_window_percent: 0,
+            shift_at_window_percent: 50,
         };
         let patched = apply_checks_patch(source, &patch).unwrap();
         assert!(patched.contains("# my fleet"), "{patched}");
@@ -655,6 +695,7 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.limits.worker_timeout_mins, 45);
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));
         assert_eq!(registry.limits.hold_at_window_percent, 0);
+        assert_eq!(registry.limits.shift_at_window_percent, 50);
         assert!(!patched.contains("old one"));
         // Back to the default leaves the line out again.
         let reset = apply_checks_patch(
@@ -719,5 +760,92 @@ provider_opts = { model_provider = "lmstudio" }
             }
         )
         .is_err());
+    }
+
+    fn model_patch(role: &str, model: &str) -> RoleModelPatch {
+        RoleModelPatch {
+            role_name: role.into(),
+            model: model.into(),
+            base_url: None,
+            provider: None,
+            provider_opts: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_table_header_with_a_comment_is_still_found() {
+        let source = "[roles.builder] # the one that writes code
+provider = \"claude\"
+model = \"sonnet\"
+isolation = \"worktree\"
+
+[verify]   # run on every merge
+commands = [\"make\"]
+";
+        let patched = apply_role_patches(source, &[model_patch("builder", "opus")]).unwrap();
+        assert!(patched.contains("# the one that writes code"));
+        assert_eq!(
+            RoleRegistry::from_toml(&patched)
+                .unwrap()
+                .get("builder")
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("opus")
+        );
+
+        let registry = RoleRegistry::from_toml(source).unwrap();
+        let checks = apply_checks_patch(
+            source,
+            &ChecksPatch {
+                commands: vec!["cargo test".into()],
+                ..ChecksPatch::from_registry(&registry)
+            },
+        )
+        .unwrap();
+        // Set in the table that is there, not in a second `[verify]` added at the end.
+        assert_eq!(checks.matches("[verify]").count(), 1, "{checks}");
+        assert!(checks.contains("# run on every merge"));
+        assert_eq!(
+            RoleRegistry::from_toml(&checks).unwrap().verify.commands,
+            ["cargo test"]
+        );
+    }
+
+    #[test]
+    fn a_hash_inside_a_literal_string_is_not_a_comment() {
+        let source =
+            "[roles.builder]\nprovider = \"claude\"\nmodel = 'team#7'\nisolation = \"worktree\"\n";
+        let patched = apply_role_patches(source, &[model_patch("builder", "opus")]).unwrap();
+        assert!(patched.contains("model = \"opus\"\n"), "{patched}");
+        assert!(!patched.contains("#7"), "{patched}");
+    }
+
+    #[test]
+    fn a_bracket_inside_a_tool_rule_does_not_end_the_array_early() {
+        let source = "[roles.builder]\nprovider = \"claude\"\nisolation = \"worktree\"\ntools = [\n  \"Read\",\n  \"Bash(ls [a-z]*)\",\n  \"Edit\",\n]\n";
+        RoleRegistry::from_toml(source).unwrap();
+        let patched =
+            apply_tools_patch(source, "builder", &["Read".to_string(), "Grep".to_string()])
+                .unwrap();
+        assert_eq!(
+            RoleRegistry::from_toml(&patched)
+                .unwrap()
+                .get("builder")
+                .unwrap()
+                .tools,
+            ["Read", "Grep"]
+        );
+        assert!(!patched.contains("Edit"), "{patched}");
+    }
+
+    #[test]
+    fn windows_line_endings_are_kept() {
+        let source = "# fleet\r\n[roles.builder]\r\nprovider = \"claude\"\r\nmodel = \"sonnet\"\r\nisolation = \"worktree\"\r\n";
+        let patched = apply_role_patches(source, &[model_patch("builder", "opus")]).unwrap();
+        assert_eq!(
+            patched,
+            "# fleet\r\n[roles.builder]\r\nprovider = \"claude\"\r\nmodel = \"opus\"\r\nisolation = \"worktree\"\r\n"
+        );
     }
 }

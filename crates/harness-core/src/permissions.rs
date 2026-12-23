@@ -58,9 +58,33 @@ fn well_formed(rule: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        && (rest.is_empty() || (rest.ends_with(')') && rest.len() >= 2))
+        && (rest.is_empty() || closes_at_end(rest))
         && !rule.contains('\n')
         && !rule.contains(',')
+}
+
+/// Whether `rest`, which starts with `(`, is one parenthesised group that ends the rule.
+/// The CLI splits `--allowedTools` on whitespace outside parentheses, so
+/// `Bash(echo a) Write()` would otherwise be read as two rules, the second never asked
+/// about.
+fn closes_at_end(rest: &str) -> bool {
+    let mut depth = 0usize;
+    for (at, c) in rest.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth = match depth.checked_sub(1) {
+                    Some(d) => d,
+                    None => return false,
+                };
+                if depth == 0 {
+                    return at == rest.len() - 1 && at >= 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// The project's remembered rules. Missing or unreadable means none.
@@ -164,5 +188,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(all, vec!["Bash(ok)".to_string()]);
+    }
+
+    #[test]
+    fn a_rule_cannot_carry_a_second_rule_after_its_parenthesis() {
+        let dir = tempfile::tempdir().unwrap();
+        let all = remember(
+            dir.path(),
+            &[
+                // What the CLI would suggest for `echo a) Write(`: two rules once split.
+                "Bash(echo a) Write()".into(),
+                "Bash(x)Write(y)".into(),
+                "Bash(echo a))".into(),
+                "Bash()".into(),
+                // Nested and balanced is one rule.
+                "Bash(echo $(date))".into(),
+                "Bash(npm run test:*)".into(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            all,
+            vec![
+                "Bash()".to_string(),
+                "Bash(echo $(date))".into(),
+                "Bash(npm run test:*)".into()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_hand_edited_file_with_a_smuggled_rule_loads_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".harness")).unwrap();
+        std::fs::write(
+            dir.path().join(FILE),
+            r#"{"rules":["Read","Bash(ls) Write"],"trust_all":false,"future":1}"#,
+        )
+        .unwrap();
+        assert_eq!(load(dir.path()), vec!["Read".to_string()]);
     }
 }

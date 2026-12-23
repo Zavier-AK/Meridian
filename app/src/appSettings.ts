@@ -28,7 +28,40 @@ export function applySettings(settings: AppSettings): void {
   setNotificationsEnabled(settings.notifications);
   applyFont(settings.font);
   applyTheme(settings);
+  rememberTheme(settings);
   applyBackground(settings.background);
+}
+
+type Theme = Pick<AppSettings, "base" | "accent" | "accent_2">;
+const REMEMBERED_THEME = "meridian.theme";
+
+/**
+ * The saved palette, kept in the page too, so the next launch paints in it from the
+ * first frame instead of flashing Graphite until the settings arrive from the shell.
+ * Only saved settings are remembered: a palette being tried in Settings is not.
+ */
+export function rememberTheme(theme: Theme): void {
+  try {
+    const { base, accent, accent_2 } = theme;
+    localStorage.setItem(REMEMBERED_THEME, JSON.stringify({ base, accent, accent_2 }));
+  } catch {
+    // Only a convenience for the first paint.
+  }
+}
+
+/** The palette remembered by `rememberTheme`, or `null` if there is none or it is unreadable. */
+export function rememberedTheme(): Theme | null {
+  try {
+    const raw = localStorage.getItem(REMEMBERED_THEME);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const pick = (value: unknown) => (typeof value === "string" && parseHex(value) ? value : null);
+    const { base, accent, accent_2 } = parsed as Record<string, unknown>;
+    return { base: pick(base), accent: pick(accent), accent_2: pick(accent_2) };
+  } catch {
+    return null;
+  }
 }
 
 export function applyTheme(theme: Pick<AppSettings, "base" | "accent" | "accent_2">): void {
@@ -59,9 +92,24 @@ export function applyTheme(theme: Pick<AppSettings, "base" | "accent" | "accent_
 }
 export const isLightColour = (hex: string): boolean => isLight(hex);
 
-/** Relative luminance above the midpoint — enough to choose between two text colours. */
+/** `#rgb` or `#rrggbb` as three 0..255 channels; `null` for anything else. */
+export function parseHex(colour: string): [number, number, number] | null {
+  const hex = colour.trim();
+  const short = /^#([0-9a-f])([0-9a-f])([0-9a-f])$/i.exec(hex);
+  if (short) return [short[1], short[2], short[3]].map((c) => parseInt(c + c, 16)) as [number, number, number];
+  const long = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (long) return [long[1], long[2], long[3]].map((c) => parseInt(c, 16)) as [number, number, number];
+  return null;
+}
+
+/**
+ * Relative luminance above the midpoint — enough to choose between two text colours.
+ * A colour that isn't plain hex counts as dark, the default palette's own tone.
+ */
 function isLight(hex: string): boolean {
-  const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+  const channels = parseHex(hex);
+  if (!channels) return false;
+  const [r, g, b] = channels.map((c) => c / 255);
   const linear = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b) > 0.4;
 }

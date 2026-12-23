@@ -5,6 +5,9 @@ use super::*;
 use crate::watch::{self, Action, Finding, FindingState, WatchConfig, WatchState};
 use serde::Serialize;
 
+/// What a finding's summary gains when its message couldn't reach the head agent.
+const NOT_DELIVERED: &str = " · not delivered: ";
+
 /// What a pass, or a Start, needs the caller to do: a message for the head agent, which
 /// the engine doesn't own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -23,6 +26,8 @@ pub struct WatchStatus {
     /// Each agent watcher's last look and, when it didn't go well, why.
     pub agent_runs: std::collections::BTreeMap<String, i64>,
     pub agent_notes: std::collections::BTreeMap<String, String>,
+    /// Each metric's readings and, when its last look failed, why.
+    pub metrics: std::collections::BTreeMap<String, crate::metric_watch::MetricState>,
 }
 
 impl Harness {
@@ -40,6 +45,7 @@ impl Harness {
             note: state.note,
             agent_runs: state.agent_runs,
             agent_notes: state.agent_notes,
+            metrics: state.metrics,
         })
     }
 
@@ -76,7 +82,7 @@ impl Harness {
                 .map(|(schedule, id)| watch::schedule_finding(schedule, id, now))
                 .collect();
 
-        let due = force || now - state.last_poll >= config.interval_mins as i64 * 60;
+        let due = force || watch::github_due(&config, &state, now);
         if due {
             let look = watch::look_at_github(&root, &config, &state, now).await;
             state.last_poll = now;
@@ -97,13 +103,42 @@ impl Harness {
         for (agent, _) in &due {
             state.agent_runs.insert(agent.name.trim().to_string(), now);
         }
+        // Metric commands likewise: a build or a benchmark can take a while.
+        let metrics: Vec<crate::metric_watch::MetricWatch> = config
+            .metrics
+            .iter()
+            .filter(|m| crate::metric_watch::due(m, state.metrics.get(m.name.trim()), now, force))
+            .cloned()
+            .collect();
+        for metric in &metrics {
+            state
+                .metrics
+                .entry(metric.name.trim().to_string())
+                .or_default()
+                .last_run = now;
+        }
         state.save(&root)?;
         drop(_pass);
-        if due.is_empty() {
+        if due.is_empty() && metrics.is_empty() {
             return Ok(deliveries);
         }
 
-        let window_full = self.claude_window_nearly_spent().await;
+        let mut read = Vec::new();
+        for metric in metrics {
+            let value = crate::night::run_metric(
+                &root,
+                &metric.command,
+                std::time::Duration::from_secs(metric.timeout_secs),
+            )
+            .await;
+            read.push((metric, value));
+        }
+
+        let window_full = if due.is_empty() {
+            None
+        } else {
+            self.claude_window_nearly_spent().await
+        };
         let mut looked = Vec::new();
         for (agent, since) in due {
             let outcome = match &window_full {
@@ -116,11 +151,28 @@ impl Harness {
         let _pass = self.watch_pass.lock().await;
         let mut state = WatchState::load(&root);
         let mut found = Vec::new();
+        for (metric, value) in read {
+            let entry = state
+                .metrics
+                .entry(metric.name.trim().to_string())
+                .or_default();
+            match value {
+                Ok(value) => {
+                    if let Some(why) = entry.record(&metric, value, now) {
+                        found.push(crate::metric_watch::finding(&metric, entry, &why, now));
+                    }
+                }
+                Err(why) => entry.note = Some(why),
+            }
+        }
         for (agent, outcome) in looked {
             let name = agent.name.trim().to_string();
             match outcome {
                 Ok(hits) => {
                     state.agent_notes.remove(&name);
+                    // The next look picks up from this one's start. A look that failed
+                    // leaves this alone, so its window is looked at again next time.
+                    state.agent_since.insert(name.clone(), now);
                     found.extend(
                         hits.iter()
                             .map(|hit| watch::agent_finding(&agent, hit, now))
@@ -146,6 +198,11 @@ impl Harness {
     ) {
         let ask_everything = self.autonomy().await == crate::autonomy::Autonomy::Ask;
         for mut finding in found {
+            // Found twice in one pass (a watcher that reported an item twice, two
+            // schedules given one name by hand): one finding, started once.
+            if state.has_seen(&finding.id) {
+                continue;
+            }
             if finding.auto && !ask_everything {
                 match self.start_action(&finding).await {
                     Ok(Started::Worker(id)) => {
@@ -276,6 +333,10 @@ impl Harness {
 
     /// Put a started finding back to waiting: its message couldn't reach the head agent
     /// (suspended, say), so it shouldn't look done.
+    ///
+    /// Only a message for the head agent is put back. One handed to a worker has its work
+    /// under way, and back in the inbox it could be started a second time; one dismissed
+    /// was the person's decision, and must not reappear.
     pub async fn reopen_finding(&self, id: &str, why: &str) -> Result<()> {
         let _pass = self.watch_pass.lock().await;
         let root = self.watch_root();
@@ -283,8 +344,16 @@ impl Harness {
         let finding = state
             .get_mut(id)
             .with_context(|| format!("no finding `{id}`"))?;
+        if finding.state != (FindingState::Started { worker_id: None }) {
+            bail!("only a message that didn't reach the head agent goes back to waiting");
+        }
         finding.state = FindingState::Waiting;
-        finding.summary = format!("{} · {why}", finding.summary);
+        // Said once, and replaced by the newest reason, however often it comes back.
+        let base = match finding.summary.find(NOT_DELIVERED) {
+            Some(at) => &finding.summary[..at],
+            None => &finding.summary,
+        };
+        finding.summary = format!("{base}{NOT_DELIVERED}{why}");
         let finding = finding.clone();
         state.save(&root)?;
         self.record(HarnessEvent::WatchUpdated { finding }).await;

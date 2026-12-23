@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { useEscape } from "./useEscape";
+import { isComposing } from "./keys";
 
 type SideMessage = { from: "you" | "side"; text: string; isError?: boolean };
 type SideChatState = { sessionId: string | null; messages: SideMessage[] };
@@ -29,23 +31,36 @@ export default function SideChat({
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
+  // The project the panel is showing now: an answer or a history read that comes back
+  // after a switch belongs to the project it was asked in, not this one.
+  const rootRef = useRef(projectRoot);
+  rootRef.current = projectRoot;
+
+  // One question at a time. A question the router sends while another is being answered
+  // waits its turn here rather than being lost; one typed then stays in the box.
+  const askingRef = useRef(false);
+  const queued = useRef<string[]>([]);
+
   useEffect(() => {
+    let current = true;
+    // Questions routed here for the last project aren't this one's to ask.
+    queued.current = [];
     setMessages([]);
+    setError(null);
     void invoke<SideChatState>("side_chat_history", { projectRoot })
-      .then((chat) => setMessages(chat.messages))
-      .catch(() => setMessages([]));
+      .then((chat) => current && setMessages(chat.messages ?? []))
+      .catch(() => current && setMessages([]));
     inputRef.current?.focus();
+    return () => {
+      current = false;
+    };
   }, [projectRoot]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [messages, asking]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useEscape(onClose);
 
   // A quick question the router sent here: asked once history has loaded.
   const askedAt = useRef<number | null>(null);
@@ -59,20 +74,33 @@ export default function SideChat({
 
   async function ask(given?: string) {
     const text = (given ?? draft).trim();
-    if (!text || asking) return;
+    if (!text) return;
+    if (askingRef.current) {
+      if (given !== undefined) queued.current.push(text);
+      return;
+    }
     if (given === undefined) setDraft("");
+    askingRef.current = true;
     setError(null);
     setAsking(true);
     setMessages((prev) => [...prev, { from: "you", text }]);
+    const askedIn = projectRoot;
     try {
-      const chat = await invoke<SideChatState>("side_chat_ask", { projectRoot, text });
-      setMessages(chat.messages);
+      const chat = await invoke<SideChatState>("side_chat_ask", { projectRoot: askedIn, text });
+      if (rootRef.current === askedIn) setMessages(chat.messages ?? []);
     } catch (err) {
-      setError(String(err));
+      if (rootRef.current === askedIn) setError(String(err));
     } finally {
+      askingRef.current = false;
       setAsking(false);
+      // The next waiting question, asked by the latest render's `ask`, so it goes to the
+      // project in view now.
+      const next = queued.current.shift();
+      if (next !== undefined) void askRef.current(next);
     }
   }
+  const askRef = useRef(ask);
+  askRef.current = ask;
 
   async function clear() {
     await invoke("side_chat_clear", { projectRoot }).catch(() => undefined);
@@ -138,7 +166,7 @@ export default function SideChat({
           placeholder="Ask a quick question…"
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.shiftKey) {
+            if (event.key === "Enter" && !event.shiftKey && !isComposing(event.nativeEvent)) {
               event.preventDefault();
               void ask();
             }

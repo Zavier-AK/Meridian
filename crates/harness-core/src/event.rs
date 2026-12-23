@@ -162,6 +162,14 @@ pub enum HarnessEvent {
     },
     /// The person sent a finished worker's change back with comments; it is making
     /// another pass on the same branch. `WorkerFinished` follows as usual.
+    /// A worker was sent to its role's fallback because the role's subscription was
+    /// nearly spent and the fallback had more room. See `allowance`.
+    WorkerRouted {
+        worker_id: String,
+        from: String,
+        to: String,
+        reason: String,
+    },
     WorkerRevising {
         worker_id: String,
         /// 1 for the first pass after the original.
@@ -198,6 +206,22 @@ pub enum HarnessEvent {
     /// A watcher found something, or what it found was started or dismissed.
     WatchUpdated {
         finding: crate::watch::Finding,
+    },
+    /// Approved work waiting for a free slot (or a usage window) before it starts. Nothing
+    /// is on disk for it yet, so this is what brings it back if Meridian closes first:
+    /// a queued worker with no later start, finish or stop is queued again on reopening.
+    WorkerQueued {
+        worker_id: String,
+        role: String,
+        task: String,
+        #[serde(default)]
+        context_files: Vec<String>,
+        /// The plan and step it runs, when it is a plan's step. A plan's steps come back
+        /// with their plan, not as loose workers.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        plan_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step_id: Option<String>,
     },
     /// A worker held back until its provider's usage window resets.
     WorkerHeld {
@@ -463,10 +487,12 @@ impl HarnessEvent {
             | Self::WorkerStatusChanged { worker_id, .. }
             | Self::WorkerFinished { worker_id, .. }
             | Self::WorkerRevising { worker_id, .. }
+            | Self::WorkerRouted { worker_id, .. }
             | Self::PullRequestOpened { worker_id, .. }
             | Self::MergeRequested { worker_id, .. }
             | Self::DelegationRequested { worker_id, .. }
             | Self::DelegationApproved { worker_id }
+            | Self::WorkerQueued { worker_id, .. }
             | Self::WorkerHeld { worker_id, .. }
             | Self::DelegationDeclined { worker_id, .. }
             | Self::MergeLanded { worker_id, .. }

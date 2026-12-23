@@ -94,8 +94,16 @@ fn rule_string(rule: &Value) -> Option<String> {
     })
 }
 
+/// Each count on its own: one field that is null or of an unexpected shape costs that
+/// field, not the whole turn's usage.
 fn usage_from(value: &Value) -> Usage {
-    serde_json::from_value(value.clone()).unwrap_or_default()
+    let count = |field: &str| value.get(field).and_then(Value::as_u64).unwrap_or(0);
+    Usage {
+        input_tokens: count("input_tokens"),
+        output_tokens: count("output_tokens"),
+        cache_creation_input_tokens: count("cache_creation_input_tokens"),
+        cache_read_input_tokens: count("cache_read_input_tokens"),
+    }
 }
 
 /// The CLI reports tool results as either a bare string or a list of content blocks.
@@ -146,7 +154,7 @@ fn quota_windows(info: &Value) -> Vec<crate::quota::QuotaWindow> {
                 crate::quota::QuotaWindow {
                     label,
                     used_percent: utilization * 100.0,
-                    resets_at: window.get("resetsAt").and_then(Value::as_i64),
+                    resets_at: window.get("resetsAt").and_then(crate::quota::seconds),
                 },
             ))
         })
@@ -824,6 +832,46 @@ mod tests {
     #[test]
     fn malformed_json_reports_rather_than_panics() {
         assert!(parse_line("run-1", "{not json").is_err());
+    }
+
+    #[test]
+    fn one_null_usage_field_does_not_zero_the_turns_usage() {
+        let line = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":12,"output_tokens":34,"cache_creation_input_tokens":null,"cache_read_input_tokens":5000,"server_tool_use":{"web_search_requests":0},"service_tier":"standard"},"total_cost_usd":0.01,"session_id":"s"}"#;
+        let usage = parse_line("r", line).unwrap().result.unwrap().usage;
+        assert_eq!(usage.input_tokens, 12);
+        assert_eq!(usage.output_tokens, 34);
+        assert_eq!(usage.cache_creation_input_tokens, 0);
+        assert_eq!(usage.cache_read_input_tokens, 5000);
+    }
+
+    #[test]
+    fn odd_lines_are_ignored_not_fatal() {
+        for line in [
+            r#"{"type":"assistant","message":{"content":"not a list"}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use"}],"usage":"x"}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","content":{"odd":1}}]}}"#,
+            r#"{"type":"rate_limit_event","rate_limit_info":{"unifiedWindows":[1,2]}}"#,
+            r#"{"type":"rate_limit_event"}"#,
+            r#"{"type":"control_request","request":{"subtype":"can_use_tool"}}"#,
+            r#"{"type":"system"}"#,
+            r#"{"type":"something_new","x":1}"#,
+            r#"[1,2,3]"#,
+            r#""just a string""#,
+            "   ",
+        ] {
+            assert!(parse_line("r", line).is_ok(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_float_reset_time_is_kept() {
+        let line = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","unifiedWindows":{"five_hour":{"utilization":0.9,"resetsAt":1790122800.0}}}}"#;
+        match &parse_line("r", line).unwrap().events[..] {
+            [HarnessEvent::QuotaReport { windows, .. }] => {
+                assert_eq!(windows[0].resets_at, Some(1790122800));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     /// Captured verbatim from a live `claude -p --output-format stream-json` run (CLI

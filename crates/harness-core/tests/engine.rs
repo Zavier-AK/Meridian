@@ -77,9 +77,7 @@ async fn fixture_with(roles: &str) -> Fixture {
 
     let (tx, events) = tokio::sync::mpsc::unbounded_channel();
     let store = Store::in_memory().unwrap();
-    store
-        .create_session("s1", None, &root.display().to_string())
-        .unwrap();
+    store.create_session("s1", None, &store_key(&root)).unwrap();
 
     let registry = RoleRegistry::from_toml(roles).unwrap();
     let workspaces = Workspaces::with_setup(root.clone(), registry.worktree.clone());
@@ -99,6 +97,27 @@ fn drain(rx: &mut tokio::sync::mpsc::UnboundedReceiver<HarnessEvent>) -> Vec<Har
         out.push(event);
     }
     out
+}
+
+/// How long a test waits for something that should happen soon. Generous: on a loaded
+/// machine a worktree, a `git merge` and a mock run can take seconds, and a wait that
+/// succeeds returns as soon as it does.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Wait until `check` holds, polling; panic saying `what` if it never does.
+async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !check().await {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never happened: {what}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 #[tokio::test]
@@ -698,7 +717,9 @@ async fn stopping_a_worker_kills_it_and_keeps_its_partial_work() {
         }
     });
 
-    // Wait until it is actually running, then stop it.
+    // Wait until it is actually running and has written its file, then stop it. Waited
+    // for, not slept on: a fixed pause lost the race on a loaded machine.
+    let deadline = std::time::Instant::now() + PATIENCE;
     let worker_id = loop {
         if let Some(worker) = harness
             .workers()
@@ -708,10 +729,19 @@ async fn stopping_a_worker_kills_it_and_keeps_its_partial_work() {
         {
             break worker.id;
         }
+        assert!(std::time::Instant::now() < deadline, "the worker never ran");
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
-    // Give the mock a moment to write its file before the stop lands.
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let written = f
+        .root
+        .join(".harness/worktrees")
+        .join(&worker_id)
+        .join("half-done.txt");
+    eventually("the worker writes its file", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
     assert!(
         harness.cancel_worker(&worker_id).await,
         "a running worker should accept a stop"
@@ -1282,13 +1312,14 @@ use harness_core::autonomy::Autonomy;
 
 /// Wait for a worker to reach a terminal status.
 async fn finished(f: &Fixture, worker_id: &str) -> harness_core::engine::WorkerRecord {
-    for _ in 0..200 {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while std::time::Instant::now() < deadline {
         if let Some(record) = f.harness.worker(worker_id).await {
             if record.status.is_terminal() {
                 return record;
             }
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     panic!("{worker_id} did not finish");
 }
@@ -1474,13 +1505,10 @@ async fn land_most_takes_medium_risk_that_land_safe_would_not() {
     f.harness.request_merge(&record.id).await.unwrap();
     let (_, report) = verification_of(&mut f, &record.id).await;
     assert_eq!(report.risk, Risk::Medium);
-    for _ in 0..50 {
-        if f.harness.pending_merges().await.is_empty() {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(f.harness.pending_merges().await.is_empty());
+    eventually("it lands by itself", || async {
+        f.harness.pending_merges().await.is_empty()
+    })
+    .await;
     assert!(f.root.join("src/lib.rs").exists());
 }
 
@@ -1814,6 +1842,33 @@ async fn night_until_done(f: &Fixture) -> harness_core::night::NightReport {
 const INCREMENT: &str = "MOCK-SH: echo $(( $(cat score) + 1 )) > score";
 const DECREMENT: &str = "MOCK-SH: echo $(( $(cat score) - 1 )) > score";
 
+/// Two starts at once (a double click) run one night shift, not two on one project.
+#[tokio::test]
+async fn two_night_starts_at_once_run_one_night() {
+    let f = fixture().await;
+    with_score(&f, 1).await;
+    let config = night("make it bigger", Direction::Higher, None, 1);
+    let (first, second) = tokio::join!(
+        f.harness.start_night(config.clone()),
+        f.harness.start_night(config),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one starts: {first:?} / {second:?}"
+    );
+    night_until_done(&f).await;
+    let nights = f
+        .harness
+        .workspaces()
+        .harness_branches()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|b| b.contains("night-"))
+        .count();
+    assert_eq!(nights, 1, "one night branch");
+}
+
 #[tokio::test]
 async fn improvements_accumulate_on_the_night_branch_and_the_checkout_is_untouched() {
     let f = fixture().await;
@@ -1973,16 +2028,13 @@ async fn a_night_shift_can_be_stopped() {
 }
 
 async fn checks_settle(harness: &Harness, worker_id: &str) {
-    for _ in 0..200 {
-        if matches!(
+    eventually(&format!("checks on {worker_id} finish"), || async {
+        matches!(
             harness.verification(worker_id).await,
             Some(harness_core::engine::VerificationState::Done { .. })
-        ) {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-    }
-    panic!("checks on {worker_id} never finished");
+        )
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2045,6 +2097,92 @@ async fn a_change_sent_back_gets_another_pass_on_the_same_branch() {
     // Landed work isn't revised in place.
     assert!(f.harness.revise(&record.id, "more", &[]).await.is_err());
     assert_eq!(f.harness.revision_count(&record.id).await, 1);
+}
+
+/// Two sends-back at once (the person's and the head agent's, say) must not start two
+/// passes on one worktree: one goes ahead, the other is told it is still working.
+#[tokio::test]
+async fn two_sends_back_at_once_start_one_pass() {
+    let f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:a.txt:one", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+
+    let (first, second) = tokio::join!(
+        f.harness.revise(&record.id, "MOCK-SH:echo x > x.txt", &[]),
+        f.harness.revise(&record.id, "MOCK-SH:echo y > y.txt", &[]),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one pass starts: {first:?} / {second:?}"
+    );
+    assert_eq!(f.harness.revision_count(&record.id).await, 1);
+    finished(&f, &record.id).await;
+}
+
+/// A click and an automatic landing racing each other land the change once, and the
+/// landing recorded is this change's own merge.
+#[tokio::test]
+async fn landing_twice_at_once_lands_once() {
+    let mut f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:a.txt:one", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+    drain(&mut f.events);
+
+    let (first, second) = tokio::join!(
+        f.harness.approve_merge(&record.id),
+        f.harness.approve_merge(&record.id),
+    );
+    assert!(
+        first.is_ok() != second.is_ok(),
+        "exactly one lands: {first:?} / {second:?}"
+    );
+    let landed = drain(&mut f.events)
+        .into_iter()
+        .filter(|e| matches!(e, HarnessEvent::MergeLanded { .. }))
+        .count();
+    assert_eq!(landed, 1);
+    // And it can be undone, once.
+    f.harness.undo_merge(&record.id).await.unwrap();
+    assert!(!f.root.join("a.txt").exists());
+}
+
+/// Undo that can't apply cleanly leaves the person's checkout as it was and the
+/// landing still undoable later.
+#[tokio::test]
+async fn an_undo_that_conflicts_is_refused_and_leaves_the_checkout_clean() {
+    let f = fixture().await;
+    let record = f
+        .harness
+        .delegate("local_builder", "WRITE:README.md:worker", vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    checks_settle(&f.harness, &record.id).await;
+    f.harness.approve_merge(&record.id).await.unwrap();
+
+    tokio::fs::write(f.root.join("README.md"), "person\n")
+        .await
+        .unwrap();
+    git(&f.root, &["commit", "-q", "-am", "person"]).await;
+
+    assert!(f.harness.undo_merge(&record.id).await.is_err());
+    assert_eq!(
+        tokio::fs::read_to_string(f.root.join("README.md"))
+            .await
+            .unwrap(),
+        "person\n"
+    );
+    assert_eq!(f.harness.landed_workers().await, vec![record.id.clone()]);
 }
 
 #[tokio::test]
@@ -2214,7 +2352,7 @@ async fn reopen(root: &std::path::Path, db: &std::path::Path, session: &str) -> 
     let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
     let store = Store::open(db).unwrap();
     store
-        .create_session(session, None, &root.display().to_string())
+        .create_session(session, None, &store_key(root))
         .unwrap();
     Arc::new(Harness::new(
         RoleRegistry::from_toml(ROLES).unwrap(),
@@ -2336,6 +2474,44 @@ async fn a_change_that_no_longer_merges_fails_its_checks_and_waits() {
     );
 }
 
+/// A worker stopped while it waits for a slot never starts: no worktree is built for it
+/// (setup can be minutes of `npm ci`), and no empty branch is left behind.
+#[tokio::test]
+async fn a_worker_stopped_while_queued_never_builds_a_worktree() {
+    let f = fixture_with(&format!("{ROLES}\n[limits]\nmax_parallel_workers = 1\n")).await;
+    let slow = f
+        .harness
+        .delegate_async("local_builder", "SLOW:a.txt:a", vec![])
+        .await
+        .unwrap();
+    let written = f.root.join(".harness/worktrees").join(&slow).join("a.txt");
+    eventually("the first runs", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
+    let queued = f
+        .harness
+        .delegate_async("local_builder", "WRITE:b.txt:b", vec![])
+        .await
+        .unwrap();
+    // Stopped as soon as it can be: once it is waiting for the slot.
+    eventually("the queued worker accepts a stop", || async {
+        f.harness.cancel_worker(&queued).await
+    })
+    .await;
+    let record = finished(&f, &queued).await;
+    assert_eq!(record.status, WorkerStatus::Cancelled);
+    assert!(record.branch.is_none());
+    let branches = f.harness.workspaces().harness_branches().await.unwrap();
+    assert!(
+        !branches.iter().any(|b| b.ends_with(&queued)),
+        "no branch for work that never started: {branches:?}"
+    );
+    assert!(f.harness.cancel_worker(&slow).await);
+    finished(&f, &slow).await;
+}
+
 #[tokio::test]
 async fn workers_past_the_parallel_limit_wait_their_turn() {
     let f = fixture_with(&format!("{ROLES}\n[limits]\nmax_parallel_workers = 1\n")).await;
@@ -2350,13 +2526,14 @@ async fn workers_past_the_parallel_limit_wait_their_turn() {
         .await
         .unwrap();
 
-    // The first takes the only slot; the second stays queued behind it.
-    for _ in 0..100 {
-        if f.harness.worker(&slow).await.unwrap().status == WorkerStatus::Running {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    // The first takes the only slot (it is writing in its worktree); the second stays
+    // queued behind it.
+    let written = f.root.join(".harness/worktrees").join(&slow).join("a.txt");
+    eventually("the first runs", || {
+        let written = written.clone();
+        async move { written.exists() }
+    })
+    .await;
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert_eq!(
         f.harness.worker(&next).await.unwrap().status,
@@ -2759,7 +2936,8 @@ async fn a_review_night_needs_a_tasks_list_and_a_reviewer() {
 /// until when, and can still be stopped while it waits.
 #[tokio::test]
 async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
-    let mut f = fixture().await;
+    // No moving work to the fallback early, so it has to wait.
+    let mut f = fixture_with(&format!("{ROLES}\n[limits]\nshift_at_window_percent = 0\n")).await;
     let reset = time::OffsetDateTime::now_utc().unix_timestamp() + 3_600;
     f.harness
         .note_event(&HarnessEvent::QuotaReport {
@@ -2779,20 +2957,13 @@ async fn edit_work_is_held_while_the_five_hour_window_is_nearly_spent() {
         .delegate_async("builder", "WRITE:a.txt:a", vec![])
         .await
         .unwrap();
-    let mut held = None;
-    for _ in 0..100 {
-        if let Some(record) = f.harness.worker(&id).await {
-            if record.status == WorkerStatus::Held {
-                held = Some(record);
-                break;
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(
-        held.is_some(),
-        "a Claude builder should wait for the window"
-    );
+    eventually("a Claude builder waits for the window", || async {
+        f.harness
+            .worker(&id)
+            .await
+            .is_some_and(|r| r.status == WorkerStatus::Held)
+    })
+    .await;
     let said = drain(&mut f.events).into_iter().find_map(|e| match e {
         HarnessEvent::WorkerHeld {
             worker_id,
@@ -2824,15 +2995,7 @@ async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
     .await;
 
     // Pick a time zone where it's 06:00 now, so a 00:00 schedule is due.
-    let now = time::OffsetDateTime::now_utc();
-    let utc_mins = now.hour() as i32 * 60 + now.minute() as i32;
-    let mut offset = 360 - utc_mins;
-    if offset < -1080 {
-        offset += 1440;
-    }
-    if offset > 1080 {
-        offset -= 1440;
-    }
+    let offset = offset_where_it_is(6);
     let config = WatchConfig {
         ci: Mode::Off,
         reviews: Mode::Off,
@@ -2901,6 +3064,204 @@ async fn watchers_start_scheduled_work_once_and_hold_asks_for_a_start() {
     );
 }
 
+/// The time zone, in minutes east of UTC, in which it is `hour`:00-ish right now.
+fn offset_where_it_is(hour: i32) -> i32 {
+    let now = time::OffsetDateTime::now_utc();
+    let utc_mins = now.hour() as i32 * 60 + now.minute() as i32;
+    let mut offset = hour * 60 - utc_mins;
+    if offset < -1080 {
+        offset += 1440;
+    }
+    if offset > 1080 {
+        offset -= 1440;
+    }
+    offset
+}
+
+/// A watchers file edited by hand can name two schedules alike. They are one finding,
+/// and its work starts once, not twice.
+#[tokio::test]
+async fn two_schedules_with_one_name_start_one_worker() {
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    let schedule = serde_json::json!({
+        "name": "Twice", "at": "00:00", "to": "build", "task": "WRITE:twice.txt:x", "mode": "auto"
+    });
+    let config = serde_json::json!({
+        "ci": "off", "reviews": "off", "schedules": [schedule.clone(), schedule]
+    });
+    std::fs::create_dir_all(f.root.join(".harness")).unwrap();
+    std::fs::write(
+        f.root.join(".harness/watchers.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .unwrap();
+
+    f.harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1, "{:?}", status.findings);
+    assert_eq!(f.harness.workers().await.len(), 1, "started once");
+}
+
+fn one_schedule(
+    name: &str,
+    to: harness_core::watch::Target,
+    task: &str,
+) -> harness_core::watch::WatchConfig {
+    use harness_core::watch::{Mode, Schedule, WatchConfig};
+    WatchConfig {
+        ci: Mode::Off,
+        reviews: Mode::Off,
+        schedules: vec![Schedule {
+            name: name.into(),
+            at: "00:00".into(),
+            days: vec![],
+            to,
+            task: task.into(),
+            mode: Mode::Auto,
+        }],
+        ..WatchConfig::default()
+    }
+}
+
+/// With the dial on Ask, even a watcher set to start by itself only puts its finding in
+/// the inbox; nothing runs until the person starts it.
+#[tokio::test]
+async fn under_ask_an_automatic_finding_waits_in_the_inbox() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    f.harness
+        .set_autonomy(harness_core::autonomy::Autonomy::Ask)
+        .await;
+    f.harness
+        .save_watch_config(&one_schedule("Nightly", Target::Build, "WRITE:n.txt:n"))
+        .await
+        .unwrap();
+    let deliveries = f
+        .harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    assert!(deliveries.is_empty());
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings[0].state, FindingState::Waiting);
+    assert!(f.harness.workers().await.is_empty(), "nothing ran");
+
+    // Started by hand, it hands its task to a worker.
+    let id = status.findings[0].id.clone();
+    assert!(f.harness.start_finding(&id).await.unwrap().is_none());
+    let FindingState::Started {
+        worker_id: Some(worker),
+    } = f.harness.watch_status().await.unwrap().findings[0]
+        .state
+        .clone()
+    else {
+        panic!("started on a worker");
+    };
+    assert_eq!(finished(&f, &worker).await.status, WorkerStatus::Done);
+}
+
+/// A finding that should start by itself but can't (no default role to hand it to) is
+/// kept waiting with why, not lost and not marked started.
+#[tokio::test]
+async fn an_automatic_finding_that_cannot_start_waits_with_why() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture_with(&ROLES.replace("default_role = \"builder\"\n", "")).await;
+    f.harness
+        .save_watch_config(&one_schedule("Nightly", Target::Build, "WRITE:n.txt:n"))
+        .await
+        .unwrap();
+    f.harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.state, FindingState::Waiting);
+    assert!(
+        finding.summary.contains("couldn't start") && finding.summary.contains("default role"),
+        "{}",
+        finding.summary
+    );
+    // Its moment has passed, but it isn't found again on the next pass.
+    f.harness
+        .watch_tick(offset_where_it_is(6), true)
+        .await
+        .unwrap();
+    assert_eq!(f.harness.watch_status().await.unwrap().findings.len(), 1);
+}
+
+/// A message for the head agent that couldn't be delivered goes back to waiting, and a
+/// dismissed finding stays dismissed across a restart (the state is on disk).
+#[tokio::test]
+async fn findings_can_be_reopened_and_dismissed_and_it_sticks() {
+    use harness_core::watch::{FindingState, Target};
+    let f = fixture().await;
+    f.harness
+        .save_watch_config(&one_schedule("Update", Target::Head, "Draft the update"))
+        .await
+        .unwrap();
+    let deliveries = f
+        .harness
+        .watch_tick(offset_where_it_is(6), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        deliveries.len(),
+        1,
+        "an automatic head message is handed back"
+    );
+    let id = deliveries[0].finding_id.clone();
+    assert!(deliveries[0].text.contains("Draft the update"));
+
+    f.harness
+        .reopen_finding(&id, "the head agent was asleep")
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.state, FindingState::Waiting);
+    assert!(finding.summary.contains("the head agent was asleep"));
+
+    // Tried again and refused again: the summary says why once, not once per try.
+    let first = finding.summary.clone();
+    f.harness.start_finding(&id).await.unwrap();
+    f.harness
+        .reopen_finding(&id, "the head agent was asleep")
+        .await
+        .unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert_eq!(finding.summary, first);
+    f.harness.start_finding(&id).await.unwrap();
+    f.harness.reopen_finding(&id, "still asleep").await.unwrap();
+    let finding = f.harness.watch_status().await.unwrap().findings.remove(0);
+    assert!(
+        finding.summary.ends_with("still asleep") && !finding.summary.contains("was asleep"),
+        "{}",
+        finding.summary
+    );
+
+    f.harness.dismiss_finding(&id).await.unwrap();
+    assert!(
+        f.harness.start_finding(&id).await.is_err(),
+        "dismissed is final"
+    );
+    assert!(f.harness.dismiss_finding("no-such").await.is_err());
+
+    // A fresh engine on the same project reads the same inbox.
+    let state = harness_core::watch::WatchState::load(&f.root);
+    assert_eq!(state.findings[0].state, FindingState::Dismissed);
+    assert_eq!(harness_core::watch::waiting(&state), 0);
+}
+
 #[tokio::test]
 async fn the_one_head_agent_reaches_a_project_by_name_and_its_work_stays_there() {
     let home = fixture().await;
@@ -2952,20 +3313,14 @@ async fn background_work_is_proposed_for_review_when_it_finishes() {
         .await
         .unwrap();
     finished(&f, &id).await;
-    let mut proposed = false;
-    for _ in 0..200 {
-        if f.harness
+    eventually("waiting for review without anyone asking", || async {
+        f.harness
             .pending_merges()
             .await
             .iter()
             .any(|(w, _)| w == &id)
-        {
-            proposed = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(proposed, "waiting for review without anyone asking");
+    })
+    .await;
 
     // Proposing it again is harmless, and it is put in front of the person once.
     f.harness.request_merge(&id).await.unwrap();
@@ -3470,13 +3825,24 @@ fn fake_browser(dir: &std::path::Path) -> std::path::PathBuf {
 async fn a_front_end_change_comes_with_screenshots_before_and_after() {
     let browser_dir = tempfile::tempdir().unwrap();
     std::env::set_var("MERIDIAN_CHROME", fake_browser(browser_dir.path()));
+    // Not `python3 -m http.server`: it looks up its own host name before it listens, which
+    // can take many seconds on a Mac.
+    let server = browser_dir.path().join("serve.py");
+    std::fs::write(
+        &server,
+        "import http.server, socketserver, sys\n\
+         socketserver.TCPServer.allow_reuse_address = True\n\
+         socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()\n",
+    )
+    .unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let mut f = fixture_with(&format!(
-        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 -m http.server {{port}} --bind 127.0.0.1\"\nport = {port}\nready_secs = 20\n"
+        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 {} {{port}}\"\nport = {port}\nready_secs = 20\n",
+        server.display()
     ))
     .await;
     let record = f
@@ -3619,4 +3985,168 @@ async fn a_thorough_change_with_no_reviewer_gets_another_vendor() {
     let reviewers = reviewers_of(&mut f, Some(Rigor::Thorough)).await;
     assert_eq!(reviewers.len(), 1, "{reviewers:?}");
     assert!(reviewers[0].starts_with("other"), "{reviewers:?}");
+}
+
+/// A metric watcher reads its number each pass, fires once when it crosses its line, and
+/// starts the work by itself when set to.
+#[tokio::test]
+async fn a_metric_that_crosses_its_line_starts_work_once() {
+    use harness_core::metric_watch::MetricWatch;
+    use harness_core::watch::{FindingState, Mode, Source, Target, WatchConfig};
+    let f = fixture_with(&ROLES.replace(
+        "default_role = \"builder\"",
+        "default_role = \"local_builder\"",
+    ))
+    .await;
+    let config = WatchConfig {
+        ci: Mode::Off,
+        reviews: Mode::Off,
+        metrics: vec![MetricWatch {
+            name: "Bundle".into(),
+            command: "echo size: $(cat score.txt)kb".into(),
+            every_mins: 60,
+            above: Some(150.0),
+            below: None,
+            regress_pct: None,
+            better: harness_core::night::Direction::Lower,
+            task: "WRITE:fixed.txt:smaller".into(),
+            to: Target::Build,
+            mode: Mode::Auto,
+            timeout_secs: 30,
+        }],
+        ..WatchConfig::default()
+    };
+    f.harness.save_watch_config(&config).await.unwrap();
+
+    std::fs::write(f.root.join("score.txt"), "100").unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert!(status.findings.is_empty());
+    assert_eq!(status.metrics["Bundle"].readings.len(), 1);
+
+    // Not due again for an hour unless forced.
+    std::fs::write(f.root.join("score.txt"), "200").unwrap();
+    f.harness.watch_tick(0, false).await.unwrap();
+    assert_eq!(
+        f.harness.watch_status().await.unwrap().metrics["Bundle"]
+            .readings
+            .len(),
+        1
+    );
+
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1);
+    let finding = &status.findings[0];
+    assert_eq!(finding.source, Source::Metric);
+    assert!(
+        finding.title.contains("200 is above the line of 150"),
+        "{}",
+        finding.title
+    );
+    let FindingState::Started {
+        worker_id: Some(worker),
+    } = &finding.state
+    else {
+        panic!("an auto metric starts by itself: {:?}", finding.state);
+    };
+    let done = finished(&f, worker).await;
+    assert_eq!(done.status, WorkerStatus::Done);
+    assert!(done.task.contains("100 → 200"), "{}", done.task);
+
+    // Still over the line: the same breach, not a new finding.
+    std::fs::write(f.root.join("score.txt"), "210").unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    assert_eq!(f.harness.watch_status().await.unwrap().findings.len(), 1);
+
+    // A command that fails leaves a note, not a finding.
+    std::fs::remove_file(f.root.join("score.txt")).unwrap();
+    let broken = WatchConfig {
+        metrics: vec![MetricWatch {
+            command: "cat score.txt".into(),
+            ..config.metrics[0].clone()
+        }],
+        ..config
+    };
+    f.harness.save_watch_config(&broken).await.unwrap();
+    f.harness.watch_tick(0, true).await.unwrap();
+    let status = f.harness.watch_status().await.unwrap();
+    assert_eq!(status.findings.len(), 1);
+    assert!(status.metrics["Bundle"]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("failed"));
+}
+
+// ------------------------------------------------------------- allowance routing
+
+async fn claude_at(f: &Fixture, used: f64) {
+    f.harness
+        .note_event(&HarnessEvent::QuotaReport {
+            run_id: "orchestrator-s1".into(),
+            provider: "claude".into(),
+            status: "allowed".into(),
+            windows: vec![harness_core::quota::QuotaWindow {
+                label: "5h".into(),
+                used_percent: used,
+                resets_at: Some(time::OffsetDateTime::now_utc().unix_timestamp() + 3600),
+            }],
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_nearly_spent_subscription_sends_work_to_a_local_fallback_first() {
+    let mut f = fixture().await;
+    claude_at(&f, 85.0).await;
+    // `builder` is Claude, falling back to a local (mock) role.
+    let record = f
+        .harness
+        .delegate("builder", "WRITE:a.txt:hi", vec![])
+        .await
+        .unwrap();
+    assert_eq!(record.role, "local_builder");
+    assert!(!record.is_error, "{}", record.summary);
+    let routed = drain(&mut f.events).into_iter().find_map(|e| match e {
+        HarnessEvent::WorkerRouted {
+            from, to, reason, ..
+        } => Some((from, to, reason)),
+        _ => None,
+    });
+    let (from, to, reason) = routed.expect("the move is announced");
+    assert_eq!((from.as_str(), to.as_str()), ("builder", "local_builder"));
+    assert!(reason.contains("85% used"), "{reason}");
+}
+
+#[tokio::test]
+async fn with_room_left_or_routing_off_work_stays_on_its_role() {
+    for (used, roles) in [
+        (40.0, ROLES.to_string()),
+        (
+            95.0,
+            format!("{ROLES}\n[limits]\nshift_at_window_percent = 0\n"),
+        ),
+    ] {
+        let mut f = fixture_with(&roles).await;
+        claude_at(&f, used).await;
+        let record = f
+            .harness
+            .delegate("builder", "WRITE:a.txt:hi", vec![])
+            .await
+            .unwrap();
+        assert_eq!(record.role, "builder", "at {used}%");
+        assert!(!drain(&mut f.events)
+            .iter()
+            .any(|e| matches!(e, HarnessEvent::WorkerRouted { .. })));
+    }
+}
+
+/// The store keys a project by its canonical path, as the app and CLI do. A temp dir
+/// on macOS sits under /var, a link to /private/var, so the raw path would miss.
+fn store_key(root: &std::path::Path) -> String {
+    root.canonicalize()
+        .unwrap_or_else(|_| root.to_path_buf())
+        .display()
+        .to_string()
 }
