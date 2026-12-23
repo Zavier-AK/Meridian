@@ -105,7 +105,20 @@ max_parallel_workers = 4   # more than this wait as queued
 worker_timeout_mins  = 90  # a worker running longer is stopped
 # budget_tokens_5h   = 3000000  # optional: refuse new workers past this in any 5 hours
 # hold_at_window_percent = 90   # edit work waits past this much of the 5-hour window; 0 never holds
+# stall_secs         = 600  # quiet this long (3x while a tool runs): stopped, one more go
+# retry_after_secs   = 30   # pause before retrying a provider failure
 ```
+
+**Stuck workers are caught early.** The 90-minute limit is the last resort. Long before
+it, a supervisor watches every worker's stream: one that shows no sign of progress for
+`stall_secs` (10 minutes; 30 while one of its tools is still running, since a test suite
+is quiet), or that makes the very same call six times in a row, is stopped with what it
+wrote kept. A worker whose provider failed under it (overloaded, a 5xx, a dropped
+connection, but not a rate limit, which sheds to a fallback role instead) is treated
+the same way. Either kind gets **one more go** on its own branch, told what happened and
+to take a different approach; its card says so, and the head agent hears how the second
+go ends. A worker you stopped, one that hit the time limit, or one with no branch
+(readonly) is left as it ended.
 
 **Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
 90% used, a new worker that edits files on that provider doesn't start. It's **held**
@@ -332,8 +345,26 @@ commands it must pass. It's checked again from scratch when it's done. That happ
 `[verify] fix_rounds` times (2 unless you set it, at most 5; also in Settings › Checks),
 and only then does the change reach you, with "sent back 2 times automatically and still
 failing" at the top of its reasons if it never got there. A reviewer's medium worries and
-the free signals are left to you, since chasing taste never ends. Under **Ask**, nothing
+the free signals are left to you, since chasing taste never ends. If the fixes balloon the
+change (three times its first size and 400 lines more), the rounds stop there and say so:
+fixes that pile on code usually mean the approach needs your eye. Under **Ask**, nothing
 goes back on its own.
+
+**How hard a change is checked depends on the change.** Each one gets a level:
+
+- **Quick** for prose-only changes (Markdown and text, under 250 lines) or when the head
+  agent delegated with `rigor: quick`. The reviewer is skipped when your commands will run
+  anyway (with no commands it still runs, so nothing goes unchecked), and failures go back
+  at most once.
+- **Standard** for everything else: `[verify]` as written.
+- **Thorough** for anything that touches sensitive paths or is very large, whatever was
+  asked, or when the head agent delegated with `rigor: thorough` (plan steps take it too).
+  The second reviewer always looks, a reviewer's medium worries are sent back as well as
+  serious ones, and the worker gets at least 3 fix rounds. A worker told up front is asked
+  to test its change and review its own diff before finishing.
+
+The level shows on the card beside the risk badge when it isn't standard, with why on
+hover.
 
 The card leads with a **low / medium / high** badge and the reasons for it. **A change
 nothing actually checked is marked *unverified*, never low risk.** The same summary
@@ -348,6 +379,22 @@ heavy. You can still merge before they finish; the button says "Merge anyway".
 commands    = ["cargo test"]
 reviewer    = "tester"      # cheap first pass
 escalate_to = "architect"   # only when the first pass is worried
+```
+
+**A front-end change comes with pictures.** Tell the checks how to serve your app and a
+change that touches its front end (styles, components, templates, `public/`) is shown
+running: the app is started in the checkout of exactly what would land, each page you list
+is screenshotted, and the same is done on your branch as it is now. The card shows them
+side by side as *before* and *after*; click one to see it full size. Screenshots use the
+Chrome you already have and only ever open `localhost`. They're evidence, not a verdict:
+a page that won't load says so on the card but doesn't change the risk level, and with no
+Chrome the step is skipped.
+
+```toml
+[verify.preview]
+serve = "npm run dev -- --port {port}"   # runs in the foreground; {port} is filled in
+pages = ["/", "/settings"]               # up to 6
+# port = 4319, ready_secs = 90, before = true, width = 1280, height = 800
 ```
 
 ## Sending work back, and pull requests
@@ -1072,6 +1119,11 @@ rather than looking done.
   the head agent asking to do something, delegations to approve, changes to review, a plan
   to run, what a [watcher](#watchers) found, work held for the usage window, a night shift's
   report. It's sorted for triage.
+  **While you were away.** When Meridian has been out of focus for 10 minutes or more and
+  did things on its own meanwhile, the inbox opens with one card saying what: changes
+  that landed by themselves, failed checks sent back and fixed, stuck workers restarted,
+  work a watcher started or found, and anything that still needs you (listed first). One
+  line per change, however many rounds it took. **Got it** clears it.
   Whatever blocks an agent comes first, then changes that need judgment (high risk,
   unverified or a failed check), then medium risk, then low-risk verified changes, and
   changes still being checked come last. When two or more changes are low risk, verified

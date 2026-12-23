@@ -1970,6 +1970,20 @@ button.shot-lightbox-close {
 }
 
 
+/* Before/after screenshots beside a change's checks. */
+.proof { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.proof h4 { margin: 0; font-size: 12px; font-weight: 600; color: var(--muted); }
+.proof-row { display: flex; flex-direction: column; gap: 4px; }
+.proof-page { font-size: 12px; }
+.proof-pair { display: flex; gap: 10px; flex-wrap: wrap; }
+.proof-pair figure { margin: 0; display: flex; flex-direction: column; gap: 3px; }
+.proof-pair figcaption { font-size: 11px; }
+.proof-missing {
+  width: 220px; height: 138px; display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 8px; font-size: 12px; border-radius: 10px; border: 1px dashed var(--border-strong);
+}
+
+
 /* Messages typed while the head agent works, waiting above the box. */
 .queued { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .queued-item {

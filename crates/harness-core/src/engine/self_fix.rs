@@ -20,6 +20,8 @@ use crate::verify::{CheckKind, CheckStatus, Risk, VerificationReport};
 pub(super) struct AutoFix {
     /// Rounds sent back so far.
     rounds: u32,
+    /// How many lines the change had when it was first checked.
+    first_lines: Option<usize>,
     /// Whether a round is in flight: sent back and not yet checked again.
     running: bool,
 }
@@ -31,19 +33,27 @@ pub fn fixable(report: &VerificationReport) -> bool {
             && c.name != "Checkout"
             && matches!(c.status, CheckStatus::Failed | CheckStatus::Error)
     });
-    // The last verdict is the one that counts: a second opinion overrules the first.
+    // The last verdict is the one that counts: a second opinion overrules the first. A
+    // thorough change has its reviewer's medium worries chased too.
+    let thorough = report.rigor == Some(crate::rigor::Rigor::Thorough);
     let serious_review = report
         .checks
         .iter()
         .rfind(|c| c.kind == CheckKind::Review && c.risk.is_some())
         .is_some_and(|review| {
             review.risk == Some(Risk::High)
-                || review
-                    .findings
-                    .iter()
-                    .any(|f| f.severity.eq_ignore_ascii_case("high"))
+                || (thorough && review.risk == Some(Risk::Medium) && !review.findings.is_empty())
+                || review.findings.iter().any(|f| {
+                    f.severity.eq_ignore_ascii_case("high")
+                        || (thorough && f.severity.eq_ignore_ascii_case("medium"))
+                })
         });
     failed_command || serious_review
+}
+
+/// Whether fix rounds have grown a change past what fixing it should take.
+pub fn ballooned(first: usize, now: usize) -> bool {
+    now > first.saturating_mul(3).max(first + 400)
 }
 
 /// What the worker is told for an automatic round.
@@ -101,18 +111,43 @@ impl Harness {
         worker_id: &str,
         report: &mut VerificationReport,
     ) -> Option<String> {
-        let previous = {
+        let lines = self
+            .worker(worker_id)
+            .await
+            .and_then(|r| r.diff)
+            .map(|d| d.insertions + d.deletions)
+            .unwrap_or(0);
+        let (previous, first_lines) = {
             let mut fixes = self.auto_fixes.write().await;
             let fix = fixes.entry(worker_id.to_string()).or_default();
             fix.running = false;
-            fix.rounds
+            let first = *fix.first_lines.get_or_insert(lines);
+            (fix.rounds, first)
         };
         if !fixable(report) {
             return None;
         }
+        // Fixes that pile on code are a sign the approach is wrong: the person looks
+        // before another round makes it bigger still.
+        if previous > 0 && ballooned(first_lines, lines) {
+            report.reasons.insert(
+                0,
+                format!(
+                    "the automatic fixes grew the change from {first_lines} to {lines} lines, \
+                     so it stopped to let you look"
+                ),
+            );
+            return None;
+        }
         let (limit, commands) = {
             let registry = self.registry.read().await;
-            (registry.verify.fix_rounds, registry.verify.commands.clone())
+            (
+                report
+                    .rigor
+                    .unwrap_or_default()
+                    .fix_rounds(registry.verify.fix_rounds),
+                registry.verify.commands.clone(),
+            )
         };
         if previous >= limit {
             if previous > 0 {
@@ -238,6 +273,14 @@ mod tests {
             review(Risk::High, "high"),
             review(Risk::Low, "low"),
         ])));
+    }
+
+    #[test]
+    fn a_change_that_triples_and_grows_by_400_lines_has_ballooned() {
+        assert!(!ballooned(100, 450));
+        assert!(ballooned(100, 501));
+        assert!(!ballooned(10, 400));
+        assert!(ballooned(300, 901));
     }
 
     #[test]

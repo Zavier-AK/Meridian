@@ -185,17 +185,26 @@ impl Harness {
                 total_lines: 0,
             });
 
-        self.push_check(
-            &worker_id,
-            v::signals_check(&v::signals(&diff, &patch.text)),
-        )
-        .await;
+        let signals = v::signals(&diff, &patch.text);
+        self.push_check(&worker_id, v::signals_check(&signals))
+            .await;
 
+        // How hard to look: what was asked for, raised to what the change calls for.
+        let requested = self.rigors.read().await.get(&worker_id).copied();
+        let (rigor, rigor_reason) = crate::rigor::decide(requested, &diff, &signals);
+        use crate::rigor::Rigor;
+        // A quick change's review is skipped only when the commands still check it.
+        let skip_review = rigor == Rigor::Quick && !config.commands.is_empty();
+
+        let wants_proof = config.preview.is_some() && crate::proof::touches_ui(&diff.files);
         // Only pay for a checkout (and its setup, e.g. `npm ci`) when something will use it.
         // It is the branch merged with the checkout as it is now: what would land, not
         // what the worker saw when it started.
         let mut base: Option<String> = None;
-        let checkout = if config.commands.is_empty() && config.reviewer.is_none() {
+        let checkout = if config.commands.is_empty()
+            && (config.reviewer.is_none() || skip_review)
+            && !wants_proof
+        {
             None
         } else {
             match self.workspaces.checkout_merged(&worker_id, &branch).await {
@@ -268,6 +277,15 @@ impl Harness {
             }
         }
 
+        // What it looks like: the app served from exactly what would land, beside the
+        // branch as it is now.
+        let mut shots = Vec::new();
+        if let (true, Some(preview), Some(workspace)) = (wants_proof, &config.preview, &checkout) {
+            let (check, taken) = self.take_proof(&worker_id, preview, &workspace.cwd).await;
+            shots = taken;
+            self.push_check(&worker_id, check).await;
+        }
+
         let request = v::ReviewRequest {
             task: record.as_ref().map(|r| r.task.as_str()).unwrap_or_default(),
             summary: record
@@ -279,16 +297,39 @@ impl Harness {
             has_checkout: checkout.is_some(),
         };
         let mut previous: Option<v::Risk> = None;
-        for (index, name) in config
-            .reviewer
-            .iter()
-            .chain(config.escalate_to.iter())
-            .enumerate()
-        {
-            // The second reviewer is the escalation: only when the first found something,
-            // and never the same role twice.
+        if skip_review && config.reviewer.is_some() {
+            self.push_check(
+                &worker_id,
+                Check {
+                    kind: CheckKind::Review,
+                    name: "Review".into(),
+                    status: CheckStatus::Skipped,
+                    summary: format!(
+                        "skipped: a quick change ({rigor_reason}), and the commands check it"
+                    ),
+                    output: None,
+                    risk: None,
+                    findings: Vec::new(),
+                    reviewer: None,
+                },
+            )
+            .await;
+        }
+        let reviewers: Vec<&String> = if skip_review {
+            Vec::new()
+        } else {
+            config
+                .reviewer
+                .iter()
+                .chain(config.escalate_to.iter())
+                .collect()
+        };
+        for (index, name) in reviewers.into_iter().enumerate() {
+            // The second reviewer is the escalation: only when the first found something
+            // (always, for a thorough change), and never the same role twice.
+            let worried = previous.is_some_and(|risk| risk >= v::Risk::Medium);
             if index > 0
-                && (previous.is_none_or(|risk| risk < v::Risk::Medium)
+                && ((!worried && rigor != Rigor::Thorough)
                     || config.reviewer.as_deref() == Some(name.as_str()))
             {
                 break;
@@ -361,6 +402,9 @@ impl Harness {
             _ => Vec::new(),
         };
         let mut report = v::assess(checks);
+        report.rigor = Some(rigor);
+        report.shots = shots;
+        report.rigor_reason = Some(rigor_reason);
         // Failed in a way the worker can fix: it goes back before anyone has to look.
         let fix = self.plan_auto_fix(&worker_id, &mut report).await;
         self.verifications.write().await.insert(
@@ -415,5 +459,83 @@ impl Harness {
                 .await;
             }
         }
+    }
+
+    /// Screenshots of the change's pages, after and (when set) before. See
+    /// [`crate::proof`].
+    async fn take_proof(
+        &self,
+        worker_id: &str,
+        preview: &crate::proof::PreviewConfig,
+        after_cwd: &std::path::Path,
+    ) -> (crate::verify::Check, Vec<crate::proof::Shot>) {
+        use crate::verify::{Check, CheckKind, CheckStatus};
+        let check = |status, summary: String| Check {
+            kind: CheckKind::Proof,
+            name: "Screenshots".into(),
+            status,
+            summary,
+            output: None,
+            risk: None,
+            findings: Vec::new(),
+            reviewer: None,
+        };
+        if crate::screenshot::find_browser().is_none() {
+            return (
+                check(
+                    CheckStatus::Skipped,
+                    "skipped: no Chrome or Chromium on this machine to take them with".into(),
+                ),
+                Vec::new(),
+            );
+        }
+        let root = self.workspaces.project_root().to_path_buf();
+        let mut shots = match crate::proof::shoot(after_cwd, &root, preview, "after").await {
+            Ok(shots) => shots,
+            Err(err) => {
+                return (
+                    check(
+                        CheckStatus::Error,
+                        format!("couldn't serve the app: {err:#}"),
+                    ),
+                    Vec::new(),
+                )
+            }
+        };
+        if preview.before {
+            // The port is given back a moment after the server stops.
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            let id = format!("{worker_id}-before");
+            match self
+                .workspaces
+                .prepare_from(&id, crate::roles::Isolation::Readonly, "HEAD")
+                .await
+            {
+                Ok(base) => {
+                    match crate::proof::shoot(&base.cwd, &root, preview, "before").await {
+                        Ok(before) => {
+                            shots.splice(0..0, before);
+                        }
+                        Err(err) => tracing::warn!("no before screenshots: {err:#}"),
+                    }
+                    if let Err(err) = base.release().await {
+                        tracing::warn!("could not release the before checkout: {err:#}");
+                    }
+                }
+                Err(err) => tracing::warn!("no before checkout: {err:#}"),
+            }
+        }
+        let taken = shots.iter().any(|s| !s.path.is_empty());
+        (
+            check(
+                if taken {
+                    CheckStatus::Passed
+                } else {
+                    CheckStatus::Error
+                },
+                crate::proof::summary(&shots),
+            ),
+            shots,
+        )
     }
 }

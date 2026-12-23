@@ -62,6 +62,9 @@ pub enum CheckKind {
     Signals,
     Command,
     Review,
+    /// Screenshots of the app before and after. Evidence for the person; it never
+    /// decides the risk.
+    Proof,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +117,14 @@ pub struct VerificationReport {
     /// Why the risk is what it is, most important first.
     pub reasons: Vec<String>,
     pub checks: Vec<Check>,
+    /// How hard it was checked, and why that level. See [`crate::rigor`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigor: Option<crate::rigor::Rigor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigor_reason: Option<String>,
+    /// Screenshots of the app, when the project serves one. See [`crate::proof`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<crate::proof::Shot>,
 }
 
 // ------------------------------------------------------------------- signals
@@ -720,6 +731,9 @@ pub fn assess(checks: Vec<Check>) -> VerificationReport {
         verified,
         reasons,
         checks,
+        rigor: None,
+        rigor_reason: None,
+        shots: Vec::new(),
     }
 }
 

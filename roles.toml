@@ -73,6 +73,10 @@ setup = []
 #                  worker with what failed, before it reaches you. Default 2;
 #                  0 shows every failure to you as it is.
 #
+# [verify.preview] — optional: how to serve the app, so a change to its front
+# end is shown on the card as screenshots, before and after. `serve` runs in
+# the foreground with {port} filled in; `pages` lists paths to capture.
+#
 # With nothing set, only the free checks run (size, sensitive paths, deletions,
 # code changed without tests) and the change is shown as *unverified* — never
 # as safe just because nothing looked at it.
@@ -85,6 +89,10 @@ commands = []
 # escalate_to  = "architect"
 # timeout_secs = 900
 # fix_rounds   = 2
+#
+# [verify.preview]
+# serve = "npm run dev -- --port {port}"
+# pages = ["/", "/settings"]
 
 # ---------------------------------------------------------------------------
 # Limits on the fleet as a whole.
@@ -100,6 +108,14 @@ commands = []
 #   hold_at_window_percent — workers that edit files on Claude or Codex wait
 #                          for the five-hour window to reset once it is this
 #                          many percent used (default 90; 0 never holds).
+#   stall_secs           — a worker that shows no progress this long (three
+#                          times as long while one of its tools runs) is
+#                          stopped and given one more go on its branch.
+#                          Default 600; 0 turns this off. Six identical calls
+#                          in a row are always caught as a loop.
+#   retry_after_secs     — a worker whose provider failed (overloaded, a
+#                          gateway error, a dropped connection) is retried
+#                          once, after this pause. Default 30.
 # ---------------------------------------------------------------------------
 
 [limits]

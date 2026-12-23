@@ -5,6 +5,7 @@ import type {
   PrDraft,
   PrPlan,
   PrStatus,
+  ProofShot,
   PullRequest,
   ReviewComment,
   Verification,
@@ -12,6 +13,7 @@ import type {
   Worker,
 } from "./types";
 import { describeActivity } from "./WorkerRail";
+import AgentShot from "./AgentShot";
 
 type Props = {
   worker: Worker;
@@ -751,6 +753,11 @@ function VerificationSection({
               {verification.report.risk} risk
             </span>
             {!verification.report.verified && <span className="badge risk-unverified">unverified</span>}
+            {verification.report.rigor && verification.report.rigor !== "standard" && (
+              <span className="badge risk-pending" title={verification.report.rigor_reason ?? undefined}>
+                {verification.report.rigor} check
+              </span>
+            )}
           </>
         )}
       </h3>
@@ -811,6 +818,63 @@ function VerificationSection({
         ))}
         {verification.state === "running" && <li className="check pending muted">Running the next check…</li>}
       </ul>
+
+      {verification.state === "done" && verification.report.shots && verification.report.shots.length > 0 && (
+        <ProofShots shots={verification.report.shots} />
+      )}
     </section>
+  );
+}
+
+/**
+ * The app as it looked before and after the change, one row per page, so a front-end
+ * change can be judged by eye beside its diff.
+ */
+function ProofShots({ shots }: { shots: ProofShot[] }) {
+  const [enlarged, setEnlarged] = useState<string | null>(null);
+  useEffect(() => {
+    if (!enlarged) return;
+    const close = (e: KeyboardEvent) => e.key === "Escape" && setEnlarged(null);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [enlarged]);
+
+  const pages = [...new Set(shots.map((shot) => shot.page))];
+  const hasBefore = shots.some((shot) => shot.when === "before");
+  const cell = (page: string, when: ProofShot["when"]) => {
+    const shot = shots.find((s) => s.page === page && s.when === when);
+    if (!shot) return <span className="muted proof-missing">—</span>;
+    if (!shot.path) return <span className="muted proof-missing" title={shot.note}>{shot.note || "No picture"}</span>;
+    return <AgentShot path={shot.path} onOpen={setEnlarged} />;
+  };
+  return (
+    <div className="proof">
+      <h4>{hasBefore ? "Before and after" : "How it looks"}</h4>
+      {pages.map((page) => (
+        <div key={page} className="proof-row">
+          <div className="mono muted proof-page">{page}</div>
+          <div className="proof-pair">
+            {hasBefore && (
+              <figure>
+                {cell(page, "before")}
+                <figcaption className="muted">before</figcaption>
+              </figure>
+            )}
+            <figure>
+              {cell(page, "after")}
+              <figcaption className="muted">after</figcaption>
+            </figure>
+          </div>
+        </div>
+      ))}
+      {enlarged && (
+        <div className="shot-lightbox" role="dialog" aria-label="Image, full size" onClick={() => setEnlarged(null)}>
+          <img src={enlarged} alt="Full size" onClick={(e) => e.stopPropagation()} />
+          <button className="shot-lightbox-close" onClick={() => setEnlarged(null)} aria-label="Close (Esc)">
+            ×
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
