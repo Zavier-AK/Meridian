@@ -11,6 +11,7 @@
 
 pub mod account;
 pub mod agents;
+pub mod allowance;
 pub mod attachments;
 pub mod autonomy;
 pub mod availability;

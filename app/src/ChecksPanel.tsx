@@ -13,6 +13,7 @@ type Checks = {
   worker_timeout_mins: number;
   budget_tokens_5h: number | null;
   hold_at_window_percent: number;
+  shift_at_window_percent: number;
 };
 
 type View = { checks: Checks; roles: string[] };
@@ -193,6 +194,17 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             step={5}
             value={draft.hold_at_window_percent ?? 90}
             onChange={(event) => update({ hold_at_window_percent: Math.min(100, Math.max(0, Math.round(Number(event.target.value) || 0))) })}
+          />
+        </label>
+        <label title="A worker whose subscription has used this much of its five-hour window goes to its role's fallback instead, when that has clearly more room: a local model, or another subscription well under. Never to something billed per token. 0 never moves work early.">
+          Move work to the fallback past %
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step={5}
+            value={draft.shift_at_window_percent ?? 80}
+            onChange={(event) => update({ shift_at_window_percent: Math.min(100, Math.max(0, Math.round(Number(event.target.value) || 0))) })}
           />
         </label>
       </div>

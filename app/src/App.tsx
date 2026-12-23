@@ -2192,6 +2192,16 @@ function reduceChat(
         },
       ];
 
+    case "worker_routed":
+      return [
+        ...prev,
+        {
+          kind: "notice",
+          tone: "info",
+          text: `Sent ${event.worker_id} to ${event.to} instead of ${event.from}: ${event.reason}.`,
+        },
+      ];
+
     case "worker_revising":
       return [
         ...prev,
@@ -2612,7 +2622,7 @@ function toFlow(
  * words: its work landing, or not. The rest of a project's events show in the inbox,
  * Flow and the worker rail.
  */
-const PROJECT_CHAT_EVENTS = new Set<HarnessEvent["type"]>(["merge_landed", "merge_reverted", "merge_not_landed"]);
+const PROJECT_CHAT_EVENTS = new Set<HarnessEvent["type"]>(["merge_landed", "merge_reverted", "merge_not_landed", "worker_routed"]);
 
 const CHANGES_CODE = new Set<HarnessEvent["type"]>([
   "worker_spawned",

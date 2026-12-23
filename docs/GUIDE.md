@@ -120,6 +120,15 @@ to take a different approach; its card says so, and the head agent hears how the
 go ends. A worker you stopped, one that hit the time limit, or one with no branch
 (readonly) is left as it ended.
 
+**Work moves to where there's allowance.** Before it comes to holding, a worker whose
+role's subscription has used 80% of its five-hour window (`shift_at_window_percent`, also
+in Settings › Limits) goes to the role's `fallback_role` instead, if that has clearly more
+room: a local model, which has no window, or the other subscription when its figure is at
+least 15 points lower (Codex's comes from its own session files). It never moves work to
+OpenRouter or another per-token API, since that turns a quota question into a money one,
+and it never moves on a missing or stale figure. The chat says when it happens and why.
+The head agent always stays on Claude.
+
 **Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
 90% used, a new worker that edits files on that provider doesn't start. It's **held**
 until the window resets, then starts by itself. Reviews and tests aren't held, since the

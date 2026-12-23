@@ -121,6 +121,12 @@ commands = []
 #   retry_after_secs     — a worker whose provider failed (overloaded, a
 #                          gateway error, a dropped connection) is retried
 #                          once, after this pause. Default 30.
+#   shift_at_window_percent — before that, at this many percent (default 80),
+#                          a worker goes to its role's fallback_role instead
+#                          when that has clearly more room: a local model, or
+#                          another subscription at least 15 points lower.
+#                          Never to OpenRouter or another per-token API.
+#                          0 never moves work early.
 # ---------------------------------------------------------------------------
 
 [limits]
