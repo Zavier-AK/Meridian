@@ -548,6 +548,8 @@ impl Harness {
                 )
             }
         };
+        // Why there is no "before", for the card: an "after" alone otherwise looks complete.
+        let mut no_before = None;
         if preview.before {
             // The port is given back a moment after the server stops.
             tokio::time::sleep(std::time::Duration::from_millis(800)).await;
@@ -562,14 +564,19 @@ impl Harness {
                         Ok(before) => {
                             shots.splice(0..0, before);
                         }
-                        Err(err) => tracing::warn!("no before screenshots: {err:#}"),
+                        Err(err) => no_before = Some(format!("{err:#}")),
                     }
                     if let Err(err) = base.release().await {
                         tracing::warn!("could not release the before checkout: {err:#}");
                     }
                 }
-                Err(err) => tracing::warn!("no before checkout: {err:#}"),
+                Err(err) => no_before = Some(format!("{err:#}")),
             }
+        }
+        let mut summary = crate::proof::summary(&shots);
+        if let Some(reason) = no_before {
+            tracing::warn!("no before screenshots: {reason}");
+            summary.push_str(&format!("; no before: {reason}"));
         }
         let taken = shots.iter().any(|s| !s.path.is_empty());
         (
@@ -579,7 +586,7 @@ impl Harness {
                 } else {
                     CheckStatus::Error
                 },
-                crate::proof::summary(&shots),
+                summary,
             ),
             shots,
         )

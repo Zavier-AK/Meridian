@@ -3825,13 +3825,24 @@ fn fake_browser(dir: &std::path::Path) -> std::path::PathBuf {
 async fn a_front_end_change_comes_with_screenshots_before_and_after() {
     let browser_dir = tempfile::tempdir().unwrap();
     std::env::set_var("MERIDIAN_CHROME", fake_browser(browser_dir.path()));
+    // Not `python3 -m http.server`: it looks up its own host name before it listens, which
+    // can take many seconds on a Mac.
+    let server = browser_dir.path().join("serve.py");
+    std::fs::write(
+        &server,
+        "import http.server, socketserver, sys\n\
+         socketserver.TCPServer.allow_reuse_address = True\n\
+         socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()\n",
+    )
+    .unwrap();
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
         .unwrap()
         .port();
     let mut f = fixture_with(&format!(
-        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 -m http.server {{port}} --bind 127.0.0.1\"\nport = {port}\nready_secs = 20\n"
+        "{ROLES}\n[verify]\nfix_rounds = 0\n[verify.preview]\nserve = \"python3 {} {{port}}\"\nport = {port}\nready_secs = 20\n",
+        server.display()
     ))
     .await;
     let record = f

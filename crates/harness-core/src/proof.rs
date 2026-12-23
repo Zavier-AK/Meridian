@@ -119,7 +119,7 @@ pub struct Shot {
 /// The app served from a checkout, stopped (with everything it started) when dropped.
 struct Served {
     pgid: Option<u32>,
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
 }
 
 impl Drop for Served {
@@ -137,7 +137,7 @@ impl Drop for Served {
     }
 }
 
-async fn serve(cwd: &Path, config: &PreviewConfig) -> Result<Served> {
+fn start(cwd: &Path, config: &PreviewConfig) -> Result<Served> {
     let mut command = tokio::process::Command::new("sh");
     command
         .arg("-c")
@@ -154,11 +154,17 @@ async fn serve(cwd: &Path, config: &PreviewConfig) -> Result<Served> {
     let child = command
         .spawn()
         .with_context(|| format!("starting `{}`", config.command()))?;
-    let pgid = child.id();
-    let served = Served {
-        pgid,
-        _child: child,
-    };
+    Ok(Served {
+        pgid: child.id(),
+        child,
+    })
+}
+
+/// Start the app and wait until it answers. One that exits first is started again until
+/// the time is up: the port can still be held for a moment by the server before it.
+async fn serve(cwd: &Path, config: &PreviewConfig) -> Result<Served> {
+    let mut served = start(cwd, config)?;
+    let mut exited = None;
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -169,15 +175,22 @@ async fn serve(cwd: &Path, config: &PreviewConfig) -> Result<Served> {
         if client.get(&url).send().await.is_ok() {
             return Ok(served);
         }
+        if let Ok(Some(status)) = served.child.try_wait() {
+            exited = Some(status);
+        }
         if tokio::time::Instant::now() >= deadline {
             bail!(
-                "`{}` didn't answer on port {} within {}s",
+                "`{}` didn't answer on port {} within {}s{}",
                 config.command(),
                 config.port,
-                config.ready_secs
+                config.ready_secs,
+                exited.map_or(String::new(), |status| format!(" (it stopped: {status})"))
             );
         }
         tokio::time::sleep(Duration::from_millis(400)).await;
+        if matches!(served.child.try_wait(), Ok(Some(_))) {
+            served = start(cwd, config)?;
+        }
     }
 }
 
@@ -275,6 +288,35 @@ mod tests {
             ..config
         };
         assert!(empty.validate().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_server_that_stops_before_it_answers_is_started_again() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("serve.py"),
+            "import http.server, socketserver, sys\n\
+             socketserver.TCPServer.allow_reuse_address = True\n\
+             socketserver.TCPServer(('127.0.0.1', int(sys.argv[1])), http.server.SimpleHTTPRequestHandler).serve_forever()\n",
+        )
+        .unwrap();
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let config = |serve: &str, ready_secs: u64| PreviewConfig {
+            port,
+            ready_secs,
+            ..toml::from_str(&format!("serve = \"{serve}\"")).unwrap()
+        };
+        // Fails the first time, as when the port is still held.
+        let second_try =
+            "if [ -f tried ]; then exec python3 serve.py {port}; else touch tried; exit 1; fi";
+        assert!(serve(dir.path(), &config(second_try, 20)).await.is_ok());
+
+        let error = serve(dir.path(), &config("exit 3", 1)).await.err().unwrap();
+        assert!(format!("{error:#}").contains("it stopped"), "{error:#}");
     }
 
     #[test]
