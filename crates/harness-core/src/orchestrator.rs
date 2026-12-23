@@ -192,9 +192,11 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          worth keeping, and only queues it). Never tell the user work has landed unless \
          `check_workers` says it did (they may let verified, low-risk changes land by \
          themselves); otherwise tell them it is waiting for their review.\n\
-         - When a finished worker's checks fail or its result misses something, send it \
-         back to the same worker with `revise` and exactly what to fix, rather than \
-         delegating a fresh worker that would start without its change.\n\
+         - A change whose checks fail goes back to its worker by itself, with what failed, \
+         a couple of times before anyone looks. When you are told checks still failed, or \
+         a result misses something, send it back to the same worker with `revise` and \
+         exactly what to fix, rather than delegating a fresh worker that would start \
+         without its change.\n\
          - The user decides how much runs without them. A delegation that comes back \
          `awaiting_approval` starts once they approve it, and you will be told how it \
          ends; do not wait or poll for it.\n\

@@ -19,8 +19,12 @@ impl Harness {
         if crate::revise::is_empty(note, comments) {
             bail!("say what should change — a comment or a note");
         }
-        self.revise_with(worker_id, crate::revise::feedback(note, comments))
-            .await
+        self.revise_with(
+            worker_id,
+            crate::revise::feedback(note, comments),
+            RevisedBy::Person,
+        )
+        .await
     }
 
     /// The head agent sends a finished worker's change back, typically after its checks
@@ -35,6 +39,12 @@ impl Harness {
         if feedback.trim().is_empty() {
             bail!("say what should change");
         }
+        if self.auto_fixing(worker_id).await {
+            bail!(
+                "its checks failed and Meridian already sent it back to fix them; you will \
+                 hear how it went, so end your turn rather than sending it back again"
+            );
+        }
         let done = self.revision_count(worker_id).await;
         if done >= MAX_HEAD_REVISIONS {
             bail!(
@@ -43,7 +53,11 @@ impl Harness {
             );
         }
         let revision = self
-            .revise_with(worker_id, crate::revise::head_feedback(feedback))
+            .revise_with(
+                worker_id,
+                crate::revise::head_feedback(feedback),
+                RevisedBy::Head,
+            )
             .await?;
         self.approved.write().await.insert(worker_id.to_string());
         Ok(revision)
@@ -54,6 +68,7 @@ impl Harness {
         self: &Arc<Self>,
         worker_id: &str,
         feedback: String,
+        by: RevisedBy,
     ) -> Result<u32> {
         let record = self
             .worker(worker_id)
@@ -122,6 +137,7 @@ impl Harness {
             worker_id: worker_id.to_string(),
             revision,
             feedback,
+            by,
         })
         .await;
 

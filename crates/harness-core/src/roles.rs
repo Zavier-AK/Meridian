@@ -295,11 +295,23 @@ pub struct VerifyConfig {
     /// medium or high risk — so the expensive model is spent where it matters.
     #[serde(default)]
     pub escalate_to: Option<String>,
+
+    /// How many times a change whose checks fail is sent back to its worker, with what
+    /// failed, before the person sees it. 0 shows every failure to the person as it is.
+    #[serde(default = "default_fix_rounds")]
+    pub fix_rounds: u32,
 }
 
 fn default_verify_timeout() -> u64 {
     900
 }
+
+pub fn default_fix_rounds() -> u32 {
+    2
+}
+
+/// The most automatic fix rounds a project may set; past this, a change is stuck.
+pub const MAX_FIX_ROUNDS: u32 = 5;
 
 impl Default for VerifyConfig {
     fn default() -> Self {
@@ -308,6 +320,7 @@ impl Default for VerifyConfig {
             timeout_secs: default_verify_timeout(),
             reviewer: None,
             escalate_to: None,
+            fix_rounds: default_fix_rounds(),
         }
     }
 }
@@ -490,6 +503,9 @@ impl RoleRegistry {
                     role.isolation.as_str()
                 );
             }
+        }
+        if self.verify.fix_rounds > MAX_FIX_ROUNDS {
+            bail!("verify.fix_rounds is at most {MAX_FIX_ROUNDS}");
         }
         if self.verify.timeout_secs == 0 {
             bail!("verify.timeout_secs must be greater than zero");
