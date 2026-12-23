@@ -23,6 +23,8 @@ pub struct WatchStatus {
     /// Each agent watcher's last look and, when it didn't go well, why.
     pub agent_runs: std::collections::BTreeMap<String, i64>,
     pub agent_notes: std::collections::BTreeMap<String, String>,
+    /// Each metric's readings and, when its last look failed, why.
+    pub metrics: std::collections::BTreeMap<String, crate::metric_watch::MetricState>,
 }
 
 impl Harness {
@@ -40,6 +42,7 @@ impl Harness {
             note: state.note,
             agent_runs: state.agent_runs,
             agent_notes: state.agent_notes,
+            metrics: state.metrics,
         })
     }
 
@@ -97,13 +100,42 @@ impl Harness {
         for (agent, _) in &due {
             state.agent_runs.insert(agent.name.trim().to_string(), now);
         }
+        // Metric commands likewise: a build or a benchmark can take a while.
+        let metrics: Vec<crate::metric_watch::MetricWatch> = config
+            .metrics
+            .iter()
+            .filter(|m| crate::metric_watch::due(m, state.metrics.get(m.name.trim()), now, force))
+            .cloned()
+            .collect();
+        for metric in &metrics {
+            state
+                .metrics
+                .entry(metric.name.trim().to_string())
+                .or_default()
+                .last_run = now;
+        }
         state.save(&root)?;
         drop(_pass);
-        if due.is_empty() {
+        if due.is_empty() && metrics.is_empty() {
             return Ok(deliveries);
         }
 
-        let window_full = self.claude_window_nearly_spent().await;
+        let mut read = Vec::new();
+        for metric in metrics {
+            let value = crate::night::run_metric(
+                &root,
+                &metric.command,
+                std::time::Duration::from_secs(metric.timeout_secs),
+            )
+            .await;
+            read.push((metric, value));
+        }
+
+        let window_full = if due.is_empty() {
+            None
+        } else {
+            self.claude_window_nearly_spent().await
+        };
         let mut looked = Vec::new();
         for (agent, since) in due {
             let outcome = match &window_full {
@@ -116,6 +148,20 @@ impl Harness {
         let _pass = self.watch_pass.lock().await;
         let mut state = WatchState::load(&root);
         let mut found = Vec::new();
+        for (metric, value) in read {
+            let entry = state
+                .metrics
+                .entry(metric.name.trim().to_string())
+                .or_default();
+            match value {
+                Ok(value) => {
+                    if let Some(why) = entry.record(&metric, value, now) {
+                        found.push(crate::metric_watch::finding(&metric, entry, &why, now));
+                    }
+                }
+                Err(why) => entry.note = Some(why),
+            }
+        }
         for (agent, outcome) in looked {
             let name = agent.name.trim().to_string();
             match outcome {

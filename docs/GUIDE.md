@@ -1096,6 +1096,18 @@ every minute while Meridian is open:
   JSON shape; an answer that isn't is shown as that watcher's note, not guessed at. The
   first look covers the last day, and each one after starts where the last left off.
 
+- **Metrics**: a number about the project, read on an interval (an hour by default), and
+  work started when it goes the wrong way. You give a shell command that prints the
+  number (the last number on its stdout counts, so `du -k dist/app.js` or
+  `echo "p95: $(./bench)ms"` both work), a line (**wrong above** and/or **below**) and/or
+  a **slide** (wrong when it's this many percent worse than the last good reading, with
+  which way is better), and what to do about it. When it goes wrong, the task goes to a
+  worker (or the head agent) with the reason and the recent readings, oldest first. A
+  breach fires **once**: nothing new fires for that metric until a reading is healthy
+  again, so a slow fix isn't buried under a finding per look. The command runs in the
+  project root with a time limit (300 s); a command that fails or prints no number shows
+  as the metric's note, never as a finding. No model is involved in looking.
+
 GitHub is looked at every 10 minutes by default; schedules every pass. Each watcher is
 **Off**, **Ask me** (what it finds waits in the inbox with **Start**, **Open on GitHub** and
 **Dismiss**) or **Start by itself**. Autonomy set to **Ask** overrides that: everything
@@ -1104,8 +1116,8 @@ checks before merge and the autonomy you've set for landing. Out of the box CI a
 are on **Ask me**, issues are off, and a schedule starts by itself, since it's your own
 instruction.
 
-Apart from the watchers that read, nothing here uses a model: it's `gh`, `git` and the
-clock, so a pass costs nothing. It's
+Apart from the watchers that read, nothing here uses a model: it's `gh`, `git`, your
+metric commands and the clock, so a pass costs nothing. It's
 durable in the plain sense: what was seen, found and started is kept in
 `.harness/watch-state.json`, so a restart never repeats a finding or forgets one waiting
 for you. A schedule missed while the app was closed still runs when it opens, if that's

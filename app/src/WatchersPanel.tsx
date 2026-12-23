@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import type { AgentWatch, WatchConfig, WatchMode, WatchSchedule, WatchStatus } from "./types";
+import type { AgentWatch, MetricWatch, WatchConfig, WatchMode, WatchSchedule, WatchStatus } from "./types";
 
 const MODES: { value: WatchMode; label: string }[] = [
   { value: "off", label: "Off" },
@@ -48,6 +48,33 @@ const clean = (config: WatchConfig): WatchConfig => ({
   agents: config.agents.map((a) => ({ ...a, tools: a.tools.map((t) => t.trim()).filter(Boolean) })),
 });
 
+const blankMetric = (): MetricWatch => ({
+  name: "",
+  command: "",
+  every_mins: 60,
+  above: null,
+  below: null,
+  regress_pct: 10,
+  better: "lower",
+  task: "",
+  to: "build",
+  mode: "ask",
+  timeout_secs: 300,
+});
+
+/** A number field that may be left empty. */
+function OptionalNumber({ label, value, onChange }: { label: string; value: number | null; onChange: (value: number | null) => void }) {
+  return (
+    <input
+      type="number"
+      aria-label={label}
+      placeholder="—"
+      value={value ?? ""}
+      onChange={(event) => onChange(event.target.value === "" ? null : Number(event.target.value))}
+    />
+  );
+}
+
 const blankWatch = (): AgentWatch => ({ ...emailWatch(), name: "", look: "", rule: "", act: "", tools: [] });
 
 /**
@@ -65,7 +92,7 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
     invoke<WatchStatus>("watch_status", { project: projectRoot })
       .then((loaded) => {
         setStatus(loaded);
-        setDraft((current) => current ?? { ...loaded.config, agents: loaded.config.agents ?? [] });
+        setDraft((current) => current ?? { ...loaded.config, agents: loaded.config.agents ?? [], metrics: loaded.config.metrics ?? [] });
       })
       .catch((err) => setError(String(err)));
 
@@ -87,6 +114,16 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
     const note = status?.agent_notes?.[name.trim()];
     if (note) return note;
     return at ? `Last looked at ${new Date(at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}.` : "Hasn't looked yet.";
+  };
+  const metrics = draft.metrics ?? [];
+  const setMetric = (index: number, patch: Partial<MetricWatch>) =>
+    update({ metrics: metrics.map((m, i) => (i === index ? { ...m, ...patch } : m)) });
+  const metricLook = (name: string) => {
+    const state = status?.metrics?.[name.trim()];
+    if (!state) return "Hasn't looked yet.";
+    if (state.note) return state.note;
+    const recent = state.readings.slice(-6).map((r) => r.value).join(" → ");
+    return `${state.breached_at ? "Wrong since the last finding. " : ""}Readings: ${recent || "none yet"}.`;
   };
   const setSchedule = (index: number, patch: Partial<WatchSchedule>) =>
     update({ schedules: draft.schedules.map((s, i) => (i === index ? { ...s, ...patch } : s)) });
@@ -220,6 +257,80 @@ export default function WatchersPanel({ projectRoot, home }: { projectRoot: stri
           Add another
         </button>
       </div>
+
+      <h4>Metrics</h4>
+      <p className="muted">
+        A command that prints a number (bundle size, a benchmark, failing tests, open errors), run in the project on an
+        interval. When the number crosses your line, or slides by more than the percentage you set from the last good
+        reading, the task goes to a worker or the head agent with the trend. It fires once per slide, not every look.
+        No model runs to look.
+      </p>
+      {metrics.map((metric, index) => (
+        <div key={index} className="watchers-schedule">
+          <div className="watchers-schedule-row">
+            <input aria-label="Name" placeholder="Name" value={metric.name} onChange={(event) => setMetric(index, { name: event.target.value })} />
+            <label className="watchers-inline">
+              every
+              <input
+                type="number"
+                min={5}
+                aria-label="Minutes between looks"
+                value={metric.every_mins}
+                onChange={(event) => setMetric(index, { every_mins: Math.max(5, Number(event.target.value) || 5) })}
+              />
+              min
+            </label>
+            <select aria-label="Goes to" value={metric.to} onChange={(event) => setMetric(index, { to: event.target.value as MetricWatch["to"] })}>
+              <option value="build">A worker</option>
+              <option value="head">Head agent</option>
+            </select>
+            <ModeSelect label="When it goes wrong" value={metric.mode} onChange={(mode) => setMetric(index, { mode })} />
+            <button className="secondary" aria-label={`Remove ${metric.name || "metric"}`} onClick={() => update({ metrics: metrics.filter((_, i) => i !== index) })}>
+              Remove
+            </button>
+          </div>
+          <label className="watchers-field">
+            Command (the number is the last one it prints)
+            <input
+              className="mono"
+              placeholder="du -k dist/assets/index.js"
+              value={metric.command}
+              onChange={(event) => setMetric(index, { command: event.target.value })}
+              spellCheck={false}
+            />
+          </label>
+          <div className="watchers-schedule-row">
+            <label className="watchers-inline">
+              wrong above
+              <OptionalNumber label="Wrong above" value={metric.above} onChange={(above) => setMetric(index, { above })} />
+            </label>
+            <label className="watchers-inline">
+              below
+              <OptionalNumber label="Wrong below" value={metric.below} onChange={(below) => setMetric(index, { below })} />
+            </label>
+            <label className="watchers-inline">
+              or a slide of
+              <OptionalNumber label="Slide percent" value={metric.regress_pct} onChange={(regress_pct) => setMetric(index, { regress_pct })} />%
+            </label>
+            <select aria-label="Which way is better" value={metric.better} onChange={(event) => setMetric(index, { better: event.target.value as MetricWatch["better"] })}>
+              <option value="lower">lower is better</option>
+              <option value="higher">higher is better</option>
+            </select>
+          </div>
+          <label className="watchers-field">
+            Then
+            <input
+              value={metric.task}
+              placeholder="Find what made the bundle grow and bring it back down"
+              onChange={(event) => setMetric(index, { task: event.target.value })}
+            />
+          </label>
+          <span className="muted watchers-status">{metricLook(metric.name)}</span>
+        </div>
+      ))}
+      <button className="secondary" onClick={() => update({ metrics: [...metrics, blankMetric()] })}>
+        Add a metric
+      </button>
 
       <h4>Schedules</h4>
       {draft.schedules.length === 0 && (
