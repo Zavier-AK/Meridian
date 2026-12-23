@@ -266,7 +266,10 @@ impl Harness {
             permit = Arc::clone(&self.worker_slots).acquire_owned() => permit.ok(),
             _ = stopped.wait_for(|stop| *stop) => None,
         };
-        let timeout_mins = self.registry.read().await.limits.worker_timeout_mins;
+        let (timeout_mins, stall_secs) = {
+            let limits = &self.registry.read().await.limits;
+            (limits.worker_timeout_mins, limits.stall_secs)
+        };
 
         // Shared-mode workers queue behind each other; say so rather than looking hung.
         if role.isolation == crate::roles::Isolation::Shared {
@@ -349,19 +352,36 @@ impl Harness {
         // Dropping the worker's future kills its process: `claude` and `codex` are spawned
         // with `kill_on_drop`, and an HTTP request is abandoned when its future goes. So
         // one select here stops every backend the same way.
+        let mut stall = None;
         let outcome = if *stopped.borrow() {
             // Stopped while its workspace was still being prepared: never start it.
             Ok(stopped_outcome())
         } else {
-            tokio::select! {
-                outcome = agents::run_worker(&spec, &self.events) => outcome,
+            let (sink, activity, forwarded) = recovery::watched_sink(&self.events);
+            let outcome = tokio::select! {
+                outcome = agents::run_worker(&spec, &sink) => outcome,
                 _ = stopped.wait_for(|stop| *stop) => Ok(stopped_outcome()),
                 // A CLI that hangs would otherwise hold its slot, and its worktree, for
                 // good. Dropping the future kills it, as a stop does.
                 _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_mins * 60)) => {
                     Ok(timed_out_outcome(timeout_mins))
                 }
-            }
+                // Long before that, a worker that has gone quiet or is going round in
+                // circles is stopped, and given one more go below.
+                found = recovery::stalled(activity, std::time::Duration::from_secs(stall_secs)) => {
+                    let outcome = agents::RunOutcome {
+                        text: found.describe(),
+                        is_error: true,
+                        ..Default::default()
+                    };
+                    stall = Some(found);
+                    Ok(outcome)
+                }
+            };
+            // Everything it said reaches the app before it is announced finished.
+            drop(sink);
+            let _ = forwarded.await;
+            outcome
         };
         self.cancels.write().await.remove(&worker_id);
         // Announced before `WorkerFinished`, which carries only `is_error`: without this a
@@ -433,7 +453,7 @@ impl Harness {
             }
         }
 
-        let record = WorkerRecord {
+        let mut record = WorkerRecord {
             id: worker_id.clone(),
             role: role_name,
             status: if outcome.cancelled {
@@ -450,16 +470,28 @@ impl Harness {
             branch,
             is_error: outcome.is_error,
         };
+        // Stalled, or its provider failed under it: one more go, said on its card.
+        let recovery = self.plan_recovery(&record, stall.as_ref()).await;
+        if recovery.is_some() {
+            record.summary = format!(
+                "{}\n\n{}",
+                record.summary.trim_end(),
+                recovery::RECOVERY_NOTE
+            );
+        }
         self.upsert(record.clone()).await;
 
         self.record(HarnessEvent::WorkerFinished {
-            worker_id,
-            summary: outcome.text,
+            worker_id: worker_id.clone(),
+            summary: record.summary.clone(),
             usage: outcome.usage,
             diff: record.diff.clone(),
             is_error: outcome.is_error,
         })
         .await;
+        if let Some(recovery) = recovery {
+            self.start_recovery(&worker_id, recovery).await;
+        }
 
         Ok(record)
     }

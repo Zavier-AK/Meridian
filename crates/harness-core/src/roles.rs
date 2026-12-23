@@ -367,6 +367,23 @@ pub struct Limits {
     /// window to reset once that window is this many percent used. 0 never holds.
     #[serde(default = "default_hold_at_window_percent")]
     pub hold_at_window_percent: u8,
+    /// Seconds a worker may go without a sign of progress (three times as long while one
+    /// of its tools runs) before it is stopped and given one more go. 0 never stops one
+    /// for being quiet; a worker repeating the same call is still caught.
+    #[serde(default = "default_stall_secs")]
+    pub stall_secs: u64,
+    /// Seconds to wait before retrying a worker whose provider failed (overloaded, a
+    /// gateway error, a dropped connection).
+    #[serde(default = "default_retry_after_secs")]
+    pub retry_after_secs: u64,
+}
+
+fn default_stall_secs() -> u64 {
+    600
+}
+
+fn default_retry_after_secs() -> u64 {
+    30
 }
 
 pub fn default_hold_at_window_percent() -> u8 {
@@ -388,6 +405,8 @@ impl Default for Limits {
             worker_timeout_mins: default_worker_timeout_mins(),
             budget_tokens_5h: None,
             hold_at_window_percent: default_hold_at_window_percent(),
+            stall_secs: default_stall_secs(),
+            retry_after_secs: default_retry_after_secs(),
         }
     }
 }

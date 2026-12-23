@@ -3175,3 +3175,119 @@ async fn with_no_fix_rounds_a_failure_goes_straight_to_the_person() {
         .unwrap()
         .starts_with("high risk"));
 }
+
+// ------------------------------------------------------------------- supervisor
+
+/// Events until the worker has finished `n` times (its first run, then each pass).
+async fn nth_finish(f: &mut Fixture, worker_id: &str, n: usize) -> Vec<HarnessEvent> {
+    let mut seen = Vec::new();
+    let mut finished = 0;
+    while finished < n {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(30), f.events.recv())
+            .await
+            .expect("the worker did not finish in time")
+            .expect("event stream closed");
+        if matches!(&event, HarnessEvent::WorkerFinished { worker_id: id, .. } if id == worker_id) {
+            finished += 1;
+        }
+        seen.push(event);
+    }
+    seen
+}
+
+fn supervisor_roles(limits: &str) -> String {
+    format!("{ROLES}\n[limits]\n{limits}\n")
+}
+
+fn revised_by_supervisor(events: &[HarnessEvent]) -> usize {
+    events
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                HarnessEvent::WorkerRevising {
+                    by: harness_core::event::RevisedBy::Supervisor,
+                    ..
+                }
+            )
+        })
+        .count()
+}
+
+#[tokio::test]
+async fn a_worker_that_goes_quiet_is_stopped_and_given_one_more_go() {
+    let mut f = fixture_with(&supervisor_roles("stall_secs = 1")).await;
+    let harness = Arc::clone(&f.harness);
+    let first = tokio::spawn(async move {
+        harness
+            .delegate("local_builder", "SLOW:a.txt:partial", vec![])
+            .await
+            .unwrap()
+    });
+    let id = first_worker(&mut f).await;
+    let events = nth_finish(&mut f, &id, 2).await;
+    let record = first.await.unwrap();
+    assert!(record.is_error);
+    assert!(record.summary.contains("no progress"), "{}", record.summary);
+    assert!(record.summary.contains("one more go"), "{}", record.summary);
+    assert_eq!(revised_by_supervisor(&events), 1);
+    // The second go hung too: stopped again, and left at that.
+    let after = f.harness.worker(&record.id).await.unwrap();
+    assert!(after.summary.contains("no progress"), "{}", after.summary);
+    assert!(!after.summary.contains("one more go"));
+    assert!(after.diff.unwrap().files.contains(&"a.txt".to_string()));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(revised_by_supervisor(&drain(&mut f.events)), 0);
+}
+
+/// The id of the next worker to spawn.
+async fn first_worker(f: &mut Fixture) -> String {
+    loop {
+        let event = tokio::time::timeout(std::time::Duration::from_secs(10), f.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        if let HarnessEvent::WorkerSpawned { worker_id, .. } = event {
+            return worker_id;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_provider_failure_is_retried_and_the_retry_can_succeed() {
+    let mut f = fixture_with(&supervisor_roles("retry_after_secs = 0")).await;
+    let record = f
+        .harness
+        .delegate(
+            "local_builder",
+            "MOCK-SH:if [ -f tried ]; then echo ok > ok.txt; else touch tried; exit 1; fi # API Error: 529 overloaded",
+            vec![],
+        )
+        .await
+        .unwrap();
+    assert!(record.is_error);
+    assert!(record.summary.contains("one more go"), "{}", record.summary);
+    let events = nth_finish(&mut f, &record.id, 2).await;
+    assert_eq!(revised_by_supervisor(&events), 1);
+    let after = f.harness.worker(&record.id).await.unwrap();
+    assert!(!after.is_error, "{}", after.summary);
+    assert!(after.diff.unwrap().files.contains(&"ok.txt".to_string()));
+    assert!(
+        f.harness.take_reportable(&record.id).await,
+        "the head agent hears how the second go ended"
+    );
+}
+
+#[tokio::test]
+async fn a_worker_that_failed_on_its_own_account_is_not_retried() {
+    let mut f = fixture_with(&supervisor_roles("retry_after_secs = 0")).await;
+    let record = f
+        .harness
+        .delegate("local_builder", "FAIL:3 tests failed", vec![])
+        .await
+        .unwrap();
+    assert!(record.is_error);
+    assert!(!record.summary.contains("one more go"));
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert_eq!(revised_by_supervisor(&drain(&mut f.events)), 0);
+}
