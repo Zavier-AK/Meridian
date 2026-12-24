@@ -556,7 +556,7 @@ window, and not at all while it's hidden. With **Reduce Motion** on in System Se
 holds a single still frame. Chat bubbles, cards and panels are near-solid, so behind text
 it reads as a texture.
 
-![The Liquid background in the Graphite theme, behind the chat and the workers](screenshots/home.png)
+![The Liquid background in the Graphite theme, behind the inbox](screenshots/home.png)
 
 ## When Claude's sign-in fails
 

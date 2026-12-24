@@ -5,108 +5,150 @@
 **A Mac app for running a team of coding agents on the subscriptions you already pay for.**
 
 A head agent plans and delegates; workers build in their own git worktrees, in parallel;
-nothing touches your code until you've reviewed it. Every agent is the vendor's own CLI —
+you decide what lands and how much runs without you. Every agent is the vendor's own CLI —
 `claude`, `codex` — or a local model, so the work runs on Claude and ChatGPT subscriptions
 instead of API billing, and local models cost nothing.
 
-![Meridian in the Graphite theme: the head agent splitting a request across three workers, one change checked and waiting for review, with the Liquid ASCII background moving behind the chat](docs/screenshots/home.png)
+![Meridian's inbox in the Graphite theme: five things waiting across three projects, two low-risk changes ready to merge together, four agents running, and the Liquid ASCII background behind](docs/screenshots/home.png)
+
+## What's new (December 2026)
+
+Meridian used to be a chat with panels around it, one per project. It's now closer to a
+manager's desk: you see what needs you, and the rest gets on with it.
+
+- **An inbox is the home screen.** Everything waiting on you, from every project, sorted by
+  what matters most and answered in place. [More](docs/GUIDE.md#the-chat)
+- **One head agent for all your projects.** One conversation, with projects as filters in
+  the sidebar, instead of a separate chat in each.
+  [More](docs/GUIDE.md#one-head-agent-many-projects)
+- **Messages find their own way.** Quick questions go to a side chat, so they don't cost the
+  head agent context; real work goes to the head agent with a suggested role and risk.
+  [More](docs/GUIDE.md#routing)
+- **Watchers start work without being asked**, when CI goes red, an issue is labelled, a
+  number gets worse or a schedule comes round. [More](docs/GUIDE.md#watchers)
+- **Failed checks get fixed before you look.** The change goes back to its worker with what
+  failed, and stuck workers get a second go.
+  [More](docs/GUIDE.md#verification-before-merge)
+- **Reviews are harder to fool.** Another vendor's model reviews when it can, risky changes
+  are checked more thoroughly, and front-end changes come with before and after pictures.
+- **Your allowance goes further.** Smaller prompts, a fresh start with a recap when the
+  conversation gets long, and work that moves to another subscription or a local model when
+  one runs low. [More](docs/GUIDE.md#how-many-workers-and-for-how-long)
+- **A new look.** Panels float over the ASCII background, in two palettes: Graphite and Paper.
+
+The newest of these (watching metrics, automatic fixes, second goes, cross-vendor review,
+before and after pictures, moving work between subscriptions) pass their automated tests
+but haven't been tried in the Mac app yet.
 
 ## What it does
 
-![The chat with the head agent, side panels folded away, the Leaves background framing it](docs/screenshots/chat.png)
+### See what needs you
 
-- **Opens straight into a chat.** No folder to pick first: Meridian starts in its own
-  home folder, ready to type into, with both side panels folded away until you want
-  them. One head agent works across all your projects: name one in the chat, or ask it to
-  start a new repository.
-- **Delegates in parallel.** Ask for a change; the head agent splits it up and hands the
-  pieces to workers — builders, testers, reviewers — each in its own worktree on its own
-  branch. Claude, Codex and local models (Ollama, LM Studio) can all be workers, and so can
-  any [OpenRouter](docs/GUIDE.md#openrouter) model, on a per-token key.
-- **Nothing lands without review.** Every change is checked (your tests, an AI reviewer)
-  and given a risk level. Then merge it (with undo), discard it, comment on its lines and
-  **send it back** for another pass, or **open a pull request**.
-- **Shows the whole picture.** The **Flow** tab maps who's working on what and what's
-  moving between them; the **Changes** panel lists every file touched, with lines added and
-  removed.
-- **Keeps git in view.** The title bar shows the branch and repository you're on. One click
-  opens every repository the project spans, with its branches and open pull requests:
-  push, switch, clean up merged branches, or hand a pull request to an agent to review.
-  With `gh` signed in, the head agent can look up your repositories, pull requests and
-  issues itself.
-- **You choose how much runs alone.** A slider, from *Ask* (every step waits for you) to
-  *Land most* (verified, low-risk changes land by themselves).
-- **Plans and night shifts.** Multi-step work becomes a plan on a board, which runs by
-  itself (or waits for you, with the slider on *Ask*) and can be stopped at any point.
-  Leave a [night shift](docs/GUIDE.md#night-shift) a list of tasks: each is built, then
-  checked by your tests and reviewed by another role, and sent back with what they found
-  until it passes. In the morning, what passed is on one branch for you, and anything
-  still failing is waiting with the findings. (Or give it a score to improve, and it
-  keeps only the changes that improve it.)
-- **Conversations you can scroll back through.** *New conversation* gives the head agent
-  a fresh start (a long one costs context on every turn), but the old one stays in the
-  chat above a divider, after a restart too. The head agent runs on the newest Sonnet
-  unless you choose another model; `sonnet` and `opus` always mean the newest of each.
-- **Remembers between projects.** A folder of markdown notes (Obsidian works) holds what
-  agents learn and how you like to work. Each session gets only a short part of it up
-  front and searches the rest, and every note an agent writes shows in the chat. See
-  [notes](docs/GUIDE.md#notes).
-- **Extend it.** Plugins add skills, agent tools, one-click commands, hooks and tabs of
-  their own. Describe one and an agent builds it. Nothing a plugin runs is allowed until
-  you've reviewed it. See [plugins](docs/GUIDE.md#plugins).
-- **Show it, and see it.** Paste or drop a screenshot into the chat box: the head agent
-  sees it and can hand it to a worker. Screenshots the agents take of what they build
-  appear in the chat too.
-- **Make it yours.** Two palettes, Graphite (dark, coral) and Paper (light, rust),
-  or your own three colours, and a typeface. Behind it all runs a slow, moving ASCII
-  background in your accent colours: *Liquid*, *Tide*, *Current*, *Ripple*, *Leaves* or
-  *Sakura*, with its strength, speed and grain up to you (or off). It's drawn off the
-  page's thread, pauses while the window is hidden, and holds still with Reduce Motion.
-  See [look and feel](docs/GUIDE.md#look-and-feel).
-- **Talk to it.** Hold ⌥Space anywhere: "what's waiting for me?", "merge the builder's
-  change", "find me a cheaper flight". Web tasks run in their own browser and always ask
-  before sending, buying or posting.
-- **Asks before it acts.** The head agent can only read and delegate; a command or file
-  change it wants is put to you with Allow / Always allow / Deny, or *Allow all* to let
-  it go ahead without asking in that project.
+- **The inbox** lists permissions to give, changes to review, plans to run and what watchers
+  found. Whatever blocks an agent comes first, then changes that need judgment. When two or
+  more changes are low risk and passed every check, **Merge all** lands them together.
+- **While you were away** sums up what Meridian did by itself: what landed, what was fixed,
+  what was restarted, and what still needs you.
+- **Flow** is a map of all the work: each project an island of its agents under the head
+  agent, with whatever waits on you pinned where it happens.
+- **A page per project** shows what's running there, every file touched and by which agent,
+  and a box to ask for something in it.
+
+![The While you were away card: one change landed by itself, one fixed after failed checks, one worker restarted, and a failing CI run found by a watcher](docs/screenshots/away.png)
 
 <table>
   <tr>
-    <td width="33%"><img src="docs/screenshots/background-liquid.png" alt="The Liquid background in Graphite: blobs of characters drifting and merging behind the chat"></td>
-    <td width="33%"><img src="docs/screenshots/background-leaves.png" alt="The Leaves background in Graphite: a canopy of characters hanging from both top corners"></td>
-    <td width="33%"><img src="docs/screenshots/background-sakura.png" alt="The Sakura background in Ember: a blossom branch in the corner and petals falling"></td>
+    <td width="50%"><img src="docs/screenshots/flow.png" alt="The Flow tab: the head agent at the top, with the calendar, shop-api, website and General islands under it and five items pinned as needing you"></td>
+    <td width="50%"><img src="docs/screenshots/project.png" alt="The calendar project's page in the Paper theme: two agents working, and seven files changed with who touched each"></td>
+  </tr>
+  <tr>
+    <td><b>Flow</b>: who's doing what, and where you're needed.</td>
+    <td><b>A project's page</b>, in the Paper palette.</td>
+  </tr>
+</table>
+
+### Hand work over
+
+- **Delegates in parallel.** Ask for a change; the head agent splits it up and hands the
+  pieces to workers (builders, testers, reviewers), each builder in its own worktree on its
+  own branch. Claude, Codex and local models (Ollama, LM Studio) can all be workers, and so
+  can any [OpenRouter](docs/GUIDE.md#openrouter) model, on a per-token key.
+- **Works across repositories.** Name a project in the chat, ask for something that spans
+  several, or have the head agent start a new repository.
+- **Plans and night shifts.** Multi-step work becomes a plan on a board, which runs by itself
+  (or waits for you, with the slider on *Ask*). Leave a
+  [night shift](docs/GUIDE.md#night-shift) a list of tasks: each is built, checked, reviewed
+  by another role and sent back until it passes. Or give it a score to improve, and it keeps
+  only the changes that improve it.
+- **Show it, or tell it.** Paste a screenshot into the chat box and the head agent can hand it
+  to a worker. Or hold ⌥Space anywhere and [talk](docs/GUIDE.md#talk-to-it): "what's waiting
+  for me?", "merge the builder's change". Web tasks run in their own browser and always ask
+  before sending, buying or posting.
+- **Remembers between projects.** A folder of markdown notes (Obsidian works) holds what agents
+  learn and how you like to work. See [notes](docs/GUIDE.md#notes).
+
+![The chat: the head agent splits a request into three pieces, hands each to a worker, and reports that the first is ready for review](docs/screenshots/chat.png)
+
+### Stay in charge
+
+- **Every change is checked.** The test commands and AI reviewer you set up run on
+  exactly what would land, and it gets a risk level. Merge it (with undo), discard
+  it, comment on its lines and **send it back**, or **open a pull request**. A change nothing
+  checked is marked *unverified*, never low risk.
+- **You choose how much runs alone.** A slider, from *Ask* (every step waits for you) to *Land
+  most* (verified changes up to medium risk land by themselves).
+- **Asks before it acts.** The head agent can only read and delegate; a command or file change
+  it wants is put to you with Allow, Always allow or Deny, unless you choose to let it go
+  ahead without asking.
+- **Keeps git in view.** The GitHub page has every repository a project spans, with its
+  branches and pull requests: push, switch, clean up, or hand a pull request to an agent to
+  review.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/screenshots/review.png" alt="Reviewing a worker's change: low risk, tests passed, reviewed by Codex, before and after pictures of the page, and the diff"></td>
+    <td width="50%"><img src="docs/screenshots/github.png" alt="The GitHub page: the project's repositories, with branches to push, switch to or clean up"></td>
+  </tr>
+  <tr>
+    <td><b>Review</b>: the checks, before and after, and a diff you can comment on.</td>
+    <td><b>GitHub</b>: every repository, its branches and pull requests.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/slider.png" alt="The autonomy slider, set to Review: delegations run freely; every merge waits for you"></td>
+    <td><img src="docs/screenshots/limits.png" alt="The Limits panel: how much of each subscription's window is used, and tokens by role"></td>
+  </tr>
+  <tr>
+    <td><b>Autonomy</b>: how much runs without you.</td>
+    <td><b>Limits</b>: what's left of each subscription, and which role spent what.</td>
+  </tr>
+</table>
+
+### Make it yours
+
+- **Look.** Graphite (dark, coral) or Paper (light, rust), or your own three colours, and a
+  choice of typefaces. Behind it runs a slow, moving ASCII background: *Liquid*, *Tide*,
+  *Current*, *Ripple*, *Leaves* or *Sakura*, with its strength, speed and grain up to you (or
+  off). It pauses while the window is hidden and holds still with Reduce Motion. See
+  [look and feel](docs/GUIDE.md#look-and-feel).
+- **Plugins** add skills, agent tools, one-click commands, hooks and tabs of their own. Describe
+  one and an agent builds it. Nothing a plugin runs is allowed until you've reviewed it. See
+  [plugins](docs/GUIDE.md#plugins).
+
+<table>
+  <tr>
+    <td width="33%"><img src="docs/screenshots/background-liquid.png" alt="The Liquid background in Graphite: blobs of characters drifting behind an empty chat"></td>
+    <td width="33%"><img src="docs/screenshots/background-leaves.png" alt="The Leaves background in Graphite: branches of characters framing the window"></td>
+    <td width="33%"><img src="docs/screenshots/background-sakura.png" alt="The Sakura background in Paper: a blossom branch in the corner and petals falling"></td>
   </tr>
   <tr>
     <td><b>Liquid</b></td>
     <td><b>Leaves</b></td>
-    <td><b>Sakura</b>, in Ember</td>
+    <td><b>Sakura</b>, in Paper</td>
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/flow.png" alt="The Flow tab: you, the head agent, the workers, your branch and GitHub, with what moved between them"></td>
-    <td width="50%"><img src="docs/screenshots/changes.png" alt="The Changes panel: every file touched, lines added and removed, and which agent touched it"></td>
-  </tr>
-  <tr>
-    <td><b>Flow</b> — who's doing what, and what's moving between them (Ember).</td>
-    <td><b>Changes</b> — every file touched this session, by file or by agent.</td>
-  </tr>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/review.png" alt="Reviewing a worker's change: line comments, checks, send back, merge or open a pull request"></td>
-    <td width="50%"><img src="docs/screenshots/slider.png" alt="The autonomy slider in the chat bar"></td>
-  </tr>
-  <tr>
-    <td><b>Review</b> — comment on lines and send it back, merge, or open a PR (Ember).</td>
-    <td><b>Autonomy</b> — how much runs without you (Ember).</td>
-  </tr>
-  <tr>
-    <td colspan="2"><img src="docs/screenshots/github.png" alt="The GitHub view: every repository in the project, its branches and pull requests"></td>
-  </tr>
-  <tr>
-    <td colspan="2"><b>GitHub</b> — every repository the project spans, its branches and pull requests.</td>
-  </tr>
-</table>
+<sub>The screenshots show the real interface with made-up projects. To retake them, see
+<a href="docs/illustrations/readme-shots/capture.mjs">capture.mjs</a>.</sub>
 
 ## Getting started
 
@@ -126,9 +168,9 @@ switches to the latest main, rebuilds and reinstalls. Working on Meridian itself
 npm install && npm run tauri dev` runs it with live reload instead, and `npm test` runs the
 window's tests (no shell needed).
 
-It opens straight into a chat in its home folder. To work on a project, press **+** in the
-sidebar and pick its folder; if it isn't a git repository or has no fleet
-(`roles.toml`) yet, Meridian offers to set both up.
+It opens on the inbox, with the head agent ready in its home folder. To add a project, press
+**Add project** in the sidebar and pick its folder, or ask the head agent to add or create
+one; Meridian sets up git and the fleet (`roles.toml`) if they're missing.
 
 Prefer a terminal? The same engine runs headless:
 
@@ -160,6 +202,8 @@ your OpenRouter key and nothing else.
   [delegation](docs/GUIDE.md#delegation),
   [images in the chat](docs/GUIDE.md#showing-it-a-screenshot),
   [agents' screenshots](docs/GUIDE.md#seeing-what-the-agents-see),
+  [routing](docs/GUIDE.md#routing),
+  [watchers](docs/GUIDE.md#watchers),
   [verification](docs/GUIDE.md#verification-before-merge),
   [sending work back and pull requests](docs/GUIDE.md#sending-work-back-and-pull-requests),
   [branches and repositories](docs/GUIDE.md#repositories-branches-and-pull-requests),
