@@ -2219,7 +2219,7 @@ button.float-send:disabled { opacity: 0.45; }
 .side-chat-ask textarea { flex: 1; resize: none; font-size: 13px; }
 
 /* The router's decision, under the person's message. */
-.bubble-route { display: block; margin-top: 6px; font-size: 11px; letter-spacing: 0.02em; color: var(--muted); opacity: 0.85; }
+.bubble-route { display: block; margin-top: 6px; font-size: 11px; letter-spacing: 0.02em; color: inherit; opacity: 0.8; }
 
 /* Settings › Watchers */
 .watchers-panel { display: flex; flex-direction: column; gap: 10px; }
