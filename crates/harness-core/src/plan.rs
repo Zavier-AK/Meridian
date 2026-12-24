@@ -39,6 +39,10 @@ pub struct StepInput {
     /// for ones where a mistake is expensive. Left out, the change decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rigor: Option<crate::rigor::Rigor>,
+    /// For a step that changes files: what must be true for it to be finished, as two to
+    /// five short points someone could check in the result. A reviewer answers each one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done_when: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -268,6 +272,7 @@ mod tests {
             context_files: Vec::new(),
             depends_on: deps.iter().map(|d| d.to_string()).collect(),
             rigor: None,
+            done_when: vec![],
         }
     }
 

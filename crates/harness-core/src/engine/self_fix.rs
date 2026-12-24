@@ -2,8 +2,8 @@
 //! with exactly what failed, before it is put in front of anyone.
 //!
 //! The night shift has always done this; daytime work used to stop at a red card and
-//! wait. Now a failed command, a merge that no longer applies, or a reviewer's serious
-//! finding is sent back automatically, up to `[verify] fix_rounds` times (2 unless set),
+//! wait. Now a failed command, a merge that no longer applies, an agreed "done" point that
+//! isn't met, or a reviewer's serious finding is sent back automatically, up to `[verify] fix_rounds` times (2 unless set),
 //! and the person sees the change only once it passes or the rounds run out, with a note
 //! saying how many were tried. Each round is an ordinary revision: same branch, same
 //! worker, checked again from scratch when it finishes.
@@ -48,7 +48,7 @@ pub fn fixable(report: &VerificationReport) -> bool {
                         || (thorough && f.severity.eq_ignore_ascii_case("medium"))
                 })
         });
-    failed_command || serious_review
+    failed_command || serious_review || report.unmet().next().is_some()
 }
 
 /// Whether fix rounds have grown a change past what fixing it should take.

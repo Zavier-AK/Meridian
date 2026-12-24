@@ -510,7 +510,8 @@ export function landsByItself(level: Autonomy, report: VerificationReport): bool
   return (
     report.verified &&
     ceiling.includes(report.risk) &&
-    !report.checks.some((check) => check.status === "failed" || check.status === "error")
+    !report.checks.some((check) => check.status === "failed" || check.status === "error") &&
+    !(report.done ?? []).some((point) => point.status === "unmet" || point.status === "unsure")
   );
 }
 

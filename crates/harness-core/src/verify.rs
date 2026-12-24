@@ -126,6 +126,9 @@ pub struct VerificationReport {
     /// Screenshots of the app, when the project serves one. See [`crate::proof`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shots: Vec<crate::proof::Shot>,
+    /// What was agreed "done" means, and how the change measured up. See [`crate::done`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub done: Vec<crate::done::DoneItem>,
 }
 
 // ------------------------------------------------------------------- signals
@@ -414,6 +417,10 @@ pub struct ReviewRequest<'a> {
     pub patch_truncated: bool,
     /// Whether the reviewer runs in the checkout and can read files beyond the diff.
     pub has_checkout: bool,
+    /// What was agreed "done" means, for the reviewer to answer point by point.
+    pub done: &'a [String],
+    /// What the person or the head agent has asked for since, sending the change back.
+    pub later: &'a [String],
 }
 
 pub fn review_prompt(request: &ReviewRequest) -> String {
@@ -425,6 +432,13 @@ pub fn review_prompt(request: &ReviewRequest) -> String {
         "The task it was given:\n{}\n\n",
         request.task.trim()
     ));
+    if !request.later.is_empty() {
+        prompt.push_str(&format!(
+            "Since then it was sent back with these instructions. Where they differ from the \
+             task, or from what was agreed as done, they win:\n\n{}\n\n",
+            request.later.join("\n\n")
+        ));
+    }
     if !request.summary.trim().is_empty() {
         prompt.push_str(&format!(
             "What it said it did:\n{}\n\n",
@@ -446,6 +460,7 @@ pub fn review_prompt(request: &ReviewRequest) -> String {
              the diff is not enough. Do not modify anything.\n\n",
         );
     }
+    prompt.push_str(&crate::done::review_section(request.done));
     prompt.push_str(CONTRACT);
     prompt
 }
@@ -455,6 +470,8 @@ pub struct Verdict {
     pub risk: Risk,
     pub summary: String,
     pub findings: Vec<Finding>,
+    /// Its answers on the "done" points, when it was asked about any.
+    pub done: Vec<crate::done::Answer>,
 }
 
 /// The first JSON object in `text` that reads as a verdict. Models wrap JSON in prose
@@ -468,6 +485,8 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
         summary: String,
         #[serde(default)]
         findings: Vec<RawFinding>,
+        #[serde(default)]
+        done: serde_json::Value,
     }
     #[derive(Deserialize)]
     struct RawFinding {
@@ -498,6 +517,7 @@ pub fn parse_verdict(text: &str) -> Option<Verdict> {
         return Some(Verdict {
             risk,
             summary: raw.summary.trim().to_string(),
+            done: crate::done::parse_answers(&raw.done),
             findings: raw
                 .findings
                 .into_iter()
@@ -568,14 +588,15 @@ pub fn reviewer_label(role_name: &str, role: &Role) -> String {
 /// Ask one reviewer for a verdict. A reply that will not parse gets one retry with a
 /// reminder, then becomes an `Error` check rather than a guess.
 ///
-/// Returns the check and the usage it cost, so the caller can put it in the meter.
+/// Returns the check, the usage it cost, so the caller can put it in the meter, and, when
+/// there was a verdict, the reviewer's answers on the "done" points.
 pub async fn review(
     role_name: &str,
     role: &Role,
     run_id: &str,
     cwd: &Path,
     prompt: &str,
-) -> (Check, Usage) {
+) -> (Check, Usage, Option<Vec<crate::done::Answer>>) {
     let label = reviewer_label(role_name, role);
     let availability = crate::availability::probe(role).await;
     if !availability.available {
@@ -596,6 +617,7 @@ pub async fn review(
                 reviewer: Some(label),
             },
             Usage::default(),
+            None,
         );
     }
 
@@ -656,6 +678,7 @@ pub async fn review(
                             reviewer: Some(label),
                         },
                         usage,
+                        Some(verdict.done),
                     );
                 }
                 last_error = "the reply was not the requested JSON".into();
@@ -676,6 +699,7 @@ pub async fn review(
             reviewer: Some(label),
         },
         usage,
+        None,
     )
 }
 
@@ -747,6 +771,7 @@ pub fn assess(checks: Vec<Check>) -> VerificationReport {
         rigor: None,
         rigor_reason: None,
         shots: Vec::new(),
+        done: Vec::new(),
     }
 }
 
@@ -958,5 +983,40 @@ mod tests {
         let slow = run_command(dir.path(), "sleep 5", Duration::from_millis(200)).await;
         assert_eq!(slow.status, CheckStatus::Failed);
         assert!(slow.summary.contains("timed out"));
+    }
+
+    #[test]
+    fn a_reviewer_is_asked_about_the_agreed_points_and_told_what_changed_since() {
+        let done = vec!["it saves a CSV".to_string()];
+        let later = vec!["Never mind the CSV.".to_string()];
+        let mut request = ReviewRequest {
+            task: "Add export",
+            summary: "",
+            patch: "+x",
+            patch_truncated: false,
+            has_checkout: false,
+            done: &done,
+            later: &later,
+        };
+        let asked = review_prompt(&request);
+        assert!(asked.contains("1. it saves a CSV"), "{asked}");
+        assert!(
+            asked.contains("they win:\n\nNever mind the CSV."),
+            "{asked}"
+        );
+        assert!(parse_verdict(&asked).is_none(), "an echo is not a verdict");
+        request.done = &[];
+        request.later = &[];
+        let plain = review_prompt(&request);
+        assert!(!plain.contains("\"done\"") && !plain.contains("they win"));
+    }
+
+    #[test]
+    fn a_verdict_survives_a_done_list_it_got_wrong() {
+        let verdict = parse_verdict(r#"{"risk_level": "low", "done": "all of it"}"#).unwrap();
+        assert!(verdict.done.is_empty());
+        let verdict =
+            parse_verdict(r#"{"risk_level": "low", "done": [{"item": 1, "met": "no"}]}"#).unwrap();
+        assert_eq!(verdict.done[0].status, crate::done::DoneStatus::Unmet);
     }
 }

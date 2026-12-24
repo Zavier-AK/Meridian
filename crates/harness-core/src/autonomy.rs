@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+use crate::done::DoneStatus;
 use crate::verify::{CheckStatus, Risk, VerificationReport};
 
 const FILE: &str = ".harness/autonomy.json";
@@ -71,7 +72,8 @@ impl Autonomy {
     /// Whether a checked change may land without anyone clicking.
     ///
     /// Never for a change nothing verified, never with a failed or broken check, whatever
-    /// the level — auto-landing is trusting the checks, so it needs checks to trust.
+    /// the level — auto-landing is trusting the checks, so it needs checks to trust. Nor
+    /// for one whose reviewer found an agreed "done" point not met, or could not tell.
     pub fn lands(self, report: &VerificationReport) -> bool {
         let ceiling = match self {
             Self::Ask | Self::Review => return false,
@@ -84,6 +86,10 @@ impl Autonomy {
                 .checks
                 .iter()
                 .any(|check| matches!(check.status, CheckStatus::Failed | CheckStatus::Error))
+            && !report
+                .done
+                .iter()
+                .any(|d| matches!(d.status, DoneStatus::Unmet | DoneStatus::Unsure))
     }
 }
 
@@ -164,6 +170,7 @@ mod tests {
             rigor: None,
             rigor_reason: None,
             shots: Vec::new(),
+            done: Vec::new(),
         }
     }
 
@@ -193,6 +200,24 @@ mod tests {
             assert!(!level.lands(&report(Risk::Low, true, Some(CheckStatus::Failed))));
             assert!(!level.lands(&report(Risk::Low, true, Some(CheckStatus::Error))));
             assert!(level.lands(&report(Risk::Low, true, Some(CheckStatus::Skipped))));
+        }
+    }
+
+    #[test]
+    fn a_point_that_is_not_met_or_not_settled_keeps_a_change_from_landing() {
+        for (status, lands) in [
+            (DoneStatus::Met, true),
+            (DoneStatus::Unchecked, true),
+            (DoneStatus::Unsure, false),
+            (DoneStatus::Unmet, false),
+        ] {
+            let mut report = report(Risk::Low, true, None);
+            report.set_done(vec![crate::done::DoneItem {
+                text: "it exports".into(),
+                status,
+                evidence: String::new(),
+            }]);
+            assert_eq!(Autonomy::LandMost.lands(&report), lands, "{status:?}");
         }
     }
 

@@ -309,6 +309,7 @@ pub fn parse_line(run_id: &str, line: &str) -> Result<ParsedLine, String> {
                         tool_use_id: text("tool_use_id"),
                         subagent_type: text("subagent_type"),
                         description: text("description"),
+                        done_when: crate::done::points_of(&text("prompt")),
                     });
                 }
                 "task_progress" => {
@@ -917,7 +918,7 @@ mod tests {
     /// The three lifecycle events, as captured from a live native-subagent run (CLI 2.1.280).
     #[test]
     fn reads_a_native_subagents_lifecycle() {
-        let started = r#"{"type":"system","subtype":"task_started","task_id":"af7922364ce2c7f50","tool_use_id":"toolu_012b","description":"Create hello.txt file","subagent_type":"builder","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent","prompt":"Create a file","uuid":"u","session_id":"s"}"#;
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"af7922364ce2c7f50","tool_use_id":"toolu_012b","description":"Create hello.txt file","subagent_type":"builder","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent","prompt":"Create a file\n\nDone when:\n- hello.txt exists","uuid":"u","session_id":"s"}"#;
         let progress = r#"{"type":"system","subtype":"task_progress","task_id":"af7922364ce2c7f50","tool_use_id":"toolu_012b","description":"Writing hello.txt","subagent_type":"builder","usage":{"total_tokens":3391,"tool_uses":2,"duration_ms":3365},"last_tool_name":"Write","uuid":"u","session_id":"s"}"#;
         let finished = r#"{"type":"system","subtype":"task_notification","task_id":"af7922364ce2c7f50","tool_use_id":"toolu_012b","status":"completed","output_file":"/tmp/x.output","summary":"Done. I've created the file.","usage":{"total_tokens":3682,"tool_uses":2,"duration_ms":4674},"uuid":"u","session_id":"s"}"#;
 
@@ -927,12 +928,14 @@ mod tests {
                 tool_use_id,
                 subagent_type,
                 description,
+                done_when,
                 ..
             }] => {
                 assert_eq!(task_id, "af7922364ce2c7f50");
                 assert_eq!(tool_use_id, "toolu_012b");
                 assert_eq!(subagent_type, "builder");
                 assert_eq!(description, "Create hello.txt file");
+                assert_eq!(done_when, &["hello.txt exists".to_string()]);
             }
             other => panic!("unexpected {other:?}"),
         }

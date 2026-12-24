@@ -877,6 +877,8 @@ input.chip-input { width: 140px; font-size: 11px; padding: 3px 8px; }
 .check.skipped .check-mark { color: var(--muted); }
 .check-body { min-width: 0; overflow-wrap: anywhere; }
 .check-by { font-size: 11px; }
+.done-list { margin: 0 0 14px; }
+.done-list h4 { margin: 0 0 8px; font-size: 12px; }
 .findings { margin: 4px 0 0; padding-left: 16px; }
 .finding.high { color: var(--error); }
 .finding.medium { color: var(--warn); }
@@ -1000,6 +1002,8 @@ input.chip-input { width: 140px; font-size: 11px; padding: 3px 8px; }
 .plan-card-head select { font-size: 12px; padding: 5px 26px 5px 8px; background-position: calc(100% - 14px) 52%, calc(100% - 9px) 52%; }
 .plan-card-head button.ghost { padding: 2px 6px; }
 .step-task { font-size: 12px; line-height: 1.5; }
+.step-done { display: flex; flex-direction: column; gap: 4px; font-size: 11px; }
+.step-done textarea { font-size: 12px; line-height: 1.5; }
 .plan-card-foot { display: flex; gap: 10px; align-items: center; font-size: 11px; }
 .plan-card-foot > span { white-space: nowrap; }
 .plan-card-foot .step-comment { flex: 1; min-width: 0; font-size: 12px; padding: 5px 8px; }

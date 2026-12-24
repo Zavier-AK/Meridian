@@ -257,10 +257,13 @@ impl Harness {
                 task_id,
                 subagent_type,
                 description,
+                done_when,
                 ..
             } => {
-                self.native_started(task_id, subagent_type, description)
-                    .await;
+                // The card shows the short description; what was agreed as done goes with
+                // it, for the merge check to read.
+                let task = crate::done::with_points(description, done_when);
+                self.native_started(task_id, subagent_type, &task).await;
             }
 
             HarnessEvent::SubagentProgress {
@@ -366,7 +369,7 @@ impl Harness {
     }
 
     /// A native subagent started: register it as a worker.
-    async fn native_started(&self, task_id: &str, subagent_type: &str, description: &str) {
+    async fn native_started(&self, task_id: &str, subagent_type: &str, task: &str) {
         let worker_id = crate::native::worker_id(task_id);
         // A role from roles.toml gets its worktree from our hook. Claude Code's built-in
         // subagents (Explore, general-purpose) have no role here, run in the project with
@@ -398,7 +401,7 @@ impl Harness {
             id: worker_id.clone(),
             role: subagent_type.to_string(),
             status: WorkerStatus::Running,
-            task: description.to_string(),
+            task: task.to_string(),
             summary: String::new(),
             usage: Usage::default(),
             diff: None,
@@ -426,7 +429,7 @@ impl Harness {
             isolation: isolation.as_str().to_string(),
             cwd: cwd.display().to_string(),
             number: 0,
-            task: description.to_string(),
+            task: task.to_string(),
         })
         .await;
     }

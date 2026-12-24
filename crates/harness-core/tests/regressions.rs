@@ -201,6 +201,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         context_files: vec![],
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
         rigor: None,
+        done_when: vec![],
     }
 }
 

@@ -27,7 +27,8 @@ const SUBAGENT_PREAMBLE: &str = "You are working in your own git worktree, a pri
 of the project on its own branch. Work only inside your current directory. Your changes \\
 are reviewed by a person before they reach the project, so they will not appear in the \\
 main checkout, and must never be copied there. When you finish, say what you changed and \\
-what you verified, concretely.";
+what you verified, concretely. If your task has a \"Done when:\" list, say for each point \
+whether it is met and how you checked; a reviewer checks each one.";
 
 /// Claude roles that go through Claude Code's `Agent` tool.
 ///

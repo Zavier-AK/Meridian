@@ -508,6 +508,9 @@ impl Harness {
         // The mock backend is scripted by its task text and echoes it back.
         if role.provider != crate::roles::Provider::Mock {
             task_text.push_str(REPORT_SHAPE);
+            if !crate::done::points_of(task).is_empty() {
+                task_text.push_str(crate::done::WORKER_NOTE);
+            }
         }
 
         let spec = WorkerSpec {

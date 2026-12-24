@@ -42,6 +42,8 @@ function inputOf(step: PlanStep): StepInput {
     task: step.task,
     context_files: step.context_files,
     depends_on: step.depends_on,
+    rigor: step.rigor,
+    done_when: step.done_when ?? [],
   };
 }
 
@@ -140,6 +142,16 @@ export default function PlanBoard({ plan, roles, workers, onRun, onFeedback, onD
                 rows={Math.min(8, Math.max(2, Math.ceil(step.task.length / 70)))}
                 aria-label={`Task for step ${step.id}`}
               />
+              <label className="step-done">
+                <span className="muted">Done when</span>
+                <textarea
+                  value={(step.done_when ?? []).join("\n")}
+                  onChange={(e) => update(step.id, { done_when: e.target.value ? e.target.value.split("\n") : [] })}
+                  rows={Math.max(1, step.done_when?.length ?? 0)}
+                  placeholder="One point per line; each is checked before you see the change"
+                  aria-label={`Done when, for step ${step.id}`}
+                />
+              </label>
               <div className="plan-card-foot">
                 <span className="muted">
                   {step.depends_on.length > 0

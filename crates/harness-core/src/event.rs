@@ -313,6 +313,9 @@ pub enum HarnessEvent {
         /// The agent definition it runs — for a native role, the role's name.
         subagent_type: String,
         description: String,
+        /// The points under `Done when:` in its prompt. See [`crate::done`].
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        done_when: Vec<String>,
     },
 
     /// A running subagent's progress (`system/task_progress`): the tool it last used and

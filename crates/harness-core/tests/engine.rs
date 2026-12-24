@@ -930,6 +930,7 @@ async fn a_native_subagent_becomes_a_reviewable_worker() {
             tool_use_id: "toolu_1".into(),
             subagent_type: "builder".into(),
             description: "Add a greeting".into(),
+            done_when: vec!["hello.txt exists".into()],
         })
         .await;
     assert_eq!(
@@ -1007,6 +1008,7 @@ async fn a_built_in_subagent_is_shown_but_offers_nothing_to_merge() {
             tool_use_id: "toolu_2".into(),
             subagent_type: "Explore".into(),
             description: "Find the retry logic".into(),
+            done_when: vec![],
         })
         .await;
     f.harness
@@ -1566,6 +1568,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         context_files: vec![],
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
         rigor: None,
+        done_when: vec![],
     }
 }
 
@@ -4149,4 +4152,135 @@ fn store_key(root: &std::path::Path) -> String {
         .unwrap_or_else(|_| root.to_path_buf())
         .display()
         .to_string()
+}
+
+// ------------------------------------------------------------------- the "done" list
+
+use harness_core::done::{with_points, DoneStatus};
+
+fn agreed(task: &str, points: &[&str]) -> String {
+    let points: Vec<String> = points.iter().map(|p| p.to_string()).collect();
+    with_points(task, &points)
+}
+
+#[tokio::test]
+async fn a_point_the_reviewer_finds_missing_is_sent_back_and_shown_on_the_card() {
+    // Low risk and no findings: the code is fine, it just isn't all there.
+    const REPLY: &str = r#"{"risk_level": "low", "summary": "clean", "findings": [], "done": [
+        {"item": 1, "met": "yes", "evidence": "notes.md says hello"},
+        {"item": 2, "met": "no", "evidence": "the README has no link"}]}"#;
+    let url = review_server(&[("quick", REPLY), ("careful", REPLY)]).await;
+    let roles = with_reviewers(&url).replace("[verify]\n", "[verify]\nfix_rounds = 1\n");
+    let mut f = fixture_with(&roles).await;
+    let task = agreed(
+        "MOCK-SH:echo hello >> notes.md",
+        &["notes.md says hello", "the README links to it"],
+    );
+    let record = f
+        .harness
+        .delegate("local_builder", &task, vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+
+    let (seen, report) = nth_verification(&mut f, &record.id, 2).await;
+    let brief = seen
+        .iter()
+        .find_map(|e| match e {
+            HarnessEvent::WorkerRevising { feedback, .. } => Some(feedback.clone()),
+            _ => None,
+        })
+        .expect("it went back to the worker");
+    assert!(
+        brief.contains("\"the README links to it\": the README has no link"),
+        "{brief}"
+    );
+    assert!(!brief.contains("notes.md says hello"), "{brief}");
+
+    let statuses: Vec<_> = report.done.iter().map(|d| d.status).collect();
+    assert_eq!(statuses, [DoneStatus::Met, DoneStatus::Unmet]);
+    assert_eq!(report.risk, Risk::Medium);
+    assert!(
+        report
+            .reasons
+            .contains(&"not done: the README links to it".to_string()),
+        "{:?}",
+        report.reasons
+    );
+    assert_eq!(
+        report
+            .checks
+            .iter()
+            .filter(|c| c.kind == CheckKind::Review)
+            .count(),
+        2,
+        "a point said to be missing gets the second opinion"
+    );
+    let line = f.harness.verification_line(&record.id).await.unwrap();
+    assert!(line.contains("1 of 2 done"), "{line}");
+}
+
+#[tokio::test]
+async fn a_quick_change_is_reviewed_only_for_points_the_commands_leave_open() {
+    const REPLY: &str = r#"{"risk_level": "low", "summary": "ok", "findings": [],
+        "done": [{"item": 1, "met": "yes", "evidence": "line 1"}]}"#;
+    for (point, reviewed) in [("`true` passes", false), ("it greets the reader", true)] {
+        let url = review_server(&[("quick", REPLY)]).await;
+        let roles = with_reviewers(&url).replace("[verify]\n", "[verify]\ncommands = [\"true\"]\n");
+        let mut f = fixture_with(&roles).await;
+        let task = agreed("MOCK-SH:echo hello > notes.md", &[point]);
+        let record = f
+            .harness
+            .delegate("local_builder", &task, vec![])
+            .await
+            .unwrap();
+        f.harness.request_merge(&record.id).await.unwrap();
+        let (_, report) = verification_of(&mut f, &record.id).await;
+        assert_eq!(report.rigor, Some(Rigor::Quick));
+        assert_eq!(report.done.len(), 1);
+        assert_eq!(report.done[0].status, DoneStatus::Met, "{point}");
+        let ran = report
+            .checks
+            .iter()
+            .any(|c| c.kind == CheckKind::Review && c.status == CheckStatus::Passed);
+        assert_eq!(ran, reviewed, "{point}");
+    }
+}
+
+#[tokio::test]
+async fn with_no_reviewer_a_point_is_shown_as_not_checked() {
+    let mut f = fixture_with(&with_verify("commands = [\"true\"]")).await;
+    let task = agreed("MOCK-SH:echo hi > a.txt", &["it says hi"]);
+    let record = f
+        .harness
+        .delegate("local_builder", &task, vec![])
+        .await
+        .unwrap();
+    f.harness.request_merge(&record.id).await.unwrap();
+    let (_, report) = verification_of(&mut f, &record.id).await;
+    assert_eq!(report.done[0].status, DoneStatus::Unchecked);
+    assert!(
+        report
+            .reasons
+            .contains(&"1 of 1 \"done\" points not confirmed".to_string()),
+        "{:?}",
+        report.reasons
+    );
+}
+
+#[tokio::test]
+async fn a_plan_step_carries_its_points_to_its_worker() {
+    let f = fixture_with(&with_verify("commands = [\"true\"]")).await;
+    let mut step = plan_step("a", "MOCK-SH:echo a > a.md", &[]);
+    step.done_when = vec!["a.md exists".into()];
+    let plan = f
+        .harness
+        .propose_plan("Notes", "", vec![step])
+        .await
+        .unwrap();
+    f.harness.run_plan(&plan.id, None).await.unwrap();
+    let plan = plan_until(&f, &plan.id, |p| p.steps[0].state == StepState::Review).await;
+    let worker = plan.steps[0].worker_id.clone().unwrap();
+    let task = f.harness.worker(&worker).await.unwrap().task;
+    assert!(task.ends_with("Done when:\n- a.md exists"), "{task}");
 }
