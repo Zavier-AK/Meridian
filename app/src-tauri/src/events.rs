@@ -140,6 +140,8 @@ async fn tell_head_about_failed_checks(
         .iter()
         .filter(|check| check.status == CheckStatus::Failed)
         .map(|check| check.name.as_str())
+        // An agreed point that isn't met is a failure too, even if every check passed.
+        .chain(report.unmet().next().map(|_| "what was agreed as done"))
         .collect();
     if failed.is_empty() {
         return;

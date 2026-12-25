@@ -495,6 +495,17 @@ pub fn review_feedback(report: &crate::verify::VerificationReport) -> Vec<String
             _ => {}
         }
     }
+    for point in report.unmet() {
+        let why = if point.evidence.is_empty() {
+            String::new()
+        } else {
+            format!(": {}", point.evidence)
+        };
+        out.push(format!(
+            "Agreed as done but not met: \"{}\"{why}",
+            point.text
+        ));
+    }
     out
 }
 

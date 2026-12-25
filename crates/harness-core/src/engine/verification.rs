@@ -118,6 +118,10 @@ impl Harness {
                 if !report.verified {
                     line.push_str(", unverified");
                 }
+                if let Some(done) = report.done_line() {
+                    line.push_str(", ");
+                    line.push_str(&done);
+                }
                 if !report.reasons.is_empty() {
                     line.push_str(": ");
                     line.push_str(&report.reasons.join("; "));
@@ -225,8 +229,16 @@ impl Harness {
         let requested = self.rigors.read().await.get(&worker_id).copied();
         let (rigor, rigor_reason) = crate::rigor::decide(requested, &diff, &signals);
         use crate::rigor::Rigor;
-        // A quick change's review is skipped only when the commands still check it.
-        let skip_review = rigor == Rigor::Quick && !config.commands.is_empty();
+        // What was agreed "done" means, from the task as it was handed over.
+        let points = record
+            .as_ref()
+            .map(|r| crate::done::points_of(&r.task))
+            .unwrap_or_default();
+        // A quick change's review is skipped only when the commands still check it, and
+        // leave no agreed point unanswered.
+        let skip_review = rigor == Rigor::Quick
+            && !config.commands.is_empty()
+            && crate::done::settled_by_commands(&points, &config.commands);
 
         // Who reviews first: the configured reviewer, or another vendor's when it would be
         // the builder's own (or when a thorough change has none) and one can run.
@@ -327,6 +339,7 @@ impl Harness {
             self.push_check(&worker_id, check).await;
         }
 
+        let later = self.instructions_since(&worker_id).await;
         let request = v::ReviewRequest {
             task: record.as_ref().map(|r| r.task.as_str()).unwrap_or_default(),
             summary: record
@@ -336,8 +349,11 @@ impl Harness {
             patch: &patch.text,
             patch_truncated: patch.truncated,
             has_checkout: checkout.is_some(),
+            done: &points,
+            later: &later,
         };
         let mut previous: Option<v::Risk> = None;
+        let mut answers: Vec<Vec<crate::done::Answer>> = Vec::new();
         if skip_review && config.reviewer.is_some() {
             self.push_check(
                 &worker_id,
@@ -365,9 +381,14 @@ impl Harness {
                 .collect()
         };
         for (index, name) in reviewers.into_iter().enumerate() {
-            // The second reviewer is the escalation: only when the first found something
-            // (always, for a thorough change), and never the same role twice.
-            let worried = previous.is_some_and(|risk| risk >= v::Risk::Medium);
+            // The second reviewer is the escalation: only when the first found something, a
+            // point not met included (always, for a thorough change), and never the same
+            // role twice.
+            let worried = previous.is_some_and(|risk| risk >= v::Risk::Medium)
+                || answers
+                    .iter()
+                    .flatten()
+                    .any(|a| a.status == crate::done::DoneStatus::Unmet);
             if index > 0
                 && ((!worried && rigor != Rigor::Thorough)
                     || first_reviewer.as_deref() == Some(name.as_str()))
@@ -406,8 +427,9 @@ impl Harness {
                         .map(|w| w.cwd.clone())
                         .unwrap_or_else(|| self.workspaces.project_root().to_path_buf());
                     let run_id = format!("review-{worker_id}-{name}");
-                    let (mut check, usage) =
+                    let (mut check, usage, answered) =
                         v::review(name, &role, &run_id, &cwd, &v::review_prompt(&request)).await;
+                    answers.extend(answered);
                     if index == 0 {
                         if let (Some(note), Some(label)) = (&cross_note, check.reviewer.as_mut()) {
                             label.push_str(" · ");
@@ -447,7 +469,9 @@ impl Harness {
             Some(VerificationState::Running { checks }) => checks.clone(),
             _ => Vec::new(),
         };
+        let done = crate::done::measure(&points, &checks, &answers);
         let mut report = v::assess(checks);
+        report.set_done(done);
         report.rigor = Some(rigor);
         report.shots = shots;
         report.rigor_reason = Some(rigor_reason);
@@ -505,6 +529,29 @@ impl Harness {
                 .await;
             }
         }
+    }
+
+    /// What the person and the head agent said when they sent the change back, oldest
+    /// first. The reviewer needs it: an agreed point they have since dropped would
+    /// otherwise be sent back for, against their word. Meridian's own rounds are left out,
+    /// as they only repeat what failed.
+    async fn instructions_since(&self, worker_id: &str) -> Vec<String> {
+        const CHARS: usize = 2_000;
+        self.store
+            .lock()
+            .await
+            .worker_history(worker_id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|event| match event {
+                HarnessEvent::WorkerRevising {
+                    feedback,
+                    by: RevisedBy::Person | RevisedBy::Head,
+                    ..
+                } => Some(crate::mcp::clip(feedback.trim(), CHARS)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Screenshots of the change's pages, after and (when set) before. See

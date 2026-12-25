@@ -239,9 +239,11 @@ impl Harness {
                     patch: &patch.text,
                     patch_truncated: patch.truncated,
                     has_checkout: true,
+                    done: &[],
+                    later: &[],
                 };
                 let run_id = format!("review-{checkout_id}");
-                let (check, usage) = v::review(
+                let (check, usage, _) = v::review(
                     reviewer,
                     &role,
                     &run_id,

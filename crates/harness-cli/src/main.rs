@@ -401,9 +401,13 @@ fn render(event: &HarnessEvent, streaming: &mut bool) {
         } => {
             end_stream(streaming);
             println!(
-                "  ◆ {worker_id}: {} risk{}{}",
+                "  ◆ {worker_id}: {} risk{}{}{}",
                 report.risk.as_str(),
                 if report.verified { "" } else { ", unverified" },
+                report
+                    .done_line()
+                    .map(|line| format!(", {line}"))
+                    .unwrap_or_default(),
                 if report.reasons.is_empty() {
                     String::new()
                 } else {

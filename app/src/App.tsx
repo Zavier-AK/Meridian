@@ -25,6 +25,7 @@ import ProjectRail, { type AppView } from "./ProjectRail";
 import GitHubView, { BranchIcon, tracking } from "./GitHubView";
 import LimitsPanel from "./LimitsPanel";
 import BudgetMeter from "./BudgetMeter";
+import { allDone, doneEvidence } from "./DoneList";
 import Inbox, { type InboxItem, type InboxRunning } from "./Inbox";
 import SideChat from "./SideChat";
 import PreviewPanel from "./PreviewPanel";
@@ -1433,6 +1434,7 @@ export default function App() {
             tone: !report.verified || report.risk === "high" ? ("bad" as const) : report.risk === "medium" ? ("warn" as const) : ("ok" as const),
           }]
         : [{ label: "Checks", value: checking ? "running…" : "none yet", tone: "info" as const }]),
+      ...(report ? doneEvidence(report) : []),
       ...(report?.checks ?? (worker.verification?.state === "running" ? worker.verification.checks : [])).map((check) => ({
         label: check.name,
         value: check.summary,
@@ -1448,7 +1450,8 @@ export default function App() {
         : report.risk === "medium"
           ? 1
           : 2;
-    const safe = rank === 2 && worker.status === "done" && report?.checks.every((c) => c.status === "passed" || c.status === "skipped");
+    // Merged unread with the others only if every agreed point was confirmed too.
+    const safe = rank === 2 && worker.status === "done" && report !== null && allDone(report) && report?.checks.every((c) => c.status === "passed" || c.status === "skipped");
     const size = diff ? `+${diff.insertions} −${diff.deletions} in ${diff.files_changed} file${diff.files_changed === 1 ? "" : "s"}` : "no diff yet";
     return {
       key: `review-${worker.id}`,

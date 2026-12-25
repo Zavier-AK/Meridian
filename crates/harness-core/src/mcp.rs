@@ -43,6 +43,20 @@ pub struct DelegateParams {
     /// change itself decides, and sensitive changes are always thorough.
     #[serde(default)]
     pub rigor: Option<crate::rigor::Rigor>,
+    /// For work that changes files: what must be true for it to be finished, as two to
+    /// five short points someone could check in the result ("an empty cart shows a
+    /// message", "`npm test` passes"), taken from what the person asked for. The worker
+    /// is given them, a reviewer answers each one, and the person sees the answers.
+    /// Leave it out for reviews, investigations and trivial edits.
+    #[serde(default)]
+    pub done_when: Vec<String>,
+}
+
+impl DelegateParams {
+    /// The worker's brief: the task, with what was agreed "done" means.
+    fn brief(&self) -> String {
+        crate::done::with_points(&self.task, &self.done_when)
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -465,6 +479,7 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<DelegateParams>,
     ) -> Json<WorkerSummary> {
+        let brief = params.brief();
         let harness = match self.target(params.project.as_deref()).await {
             Ok(harness) => harness,
             Err(error) => return Json(failed_summary(params.role, anyhow::anyhow!(error))),
@@ -476,7 +491,7 @@ impl HarnessTools {
                 match harness
                     .queue_for_approval_with(
                         &params.role,
-                        &params.task,
+                        &brief,
                         params.context_files,
                         params.rigor,
                     )
@@ -488,12 +503,7 @@ impl HarnessTools {
             );
         }
         match harness
-            .delegate_with(
-                &params.role,
-                &params.task,
-                params.context_files,
-                params.rigor,
-            )
+            .delegate_with(&params.role, &brief, params.context_files, params.rigor)
             .await
         {
             Ok(record) => {
@@ -517,6 +527,7 @@ impl HarnessTools {
         &self,
         Parameters(params): Parameters<DelegateParams>,
     ) -> Json<serde_json::Value> {
+        let brief = params.brief();
         let harness = match self.target(params.project.as_deref()).await {
             Ok(harness) => harness,
             Err(error) => return Json(serde_json::json!({ "error": error })),
@@ -526,7 +537,7 @@ impl HarnessTools {
                 match harness
                     .queue_for_approval_with(
                         &params.role,
-                        &params.task,
+                        &brief,
                         params.context_files,
                         params.rigor,
                     )
@@ -541,12 +552,7 @@ impl HarnessTools {
             );
         }
         match harness
-            .delegate_async_with(
-                &params.role,
-                &params.task,
-                params.context_files,
-                params.rigor,
-            )
+            .delegate_async_with(&params.role, &brief, params.context_files, params.rigor)
             .await
         {
             Ok(worker_id) => {

@@ -13,6 +13,7 @@ import type {
   Worker,
 } from "./types";
 import { describeActivity } from "./WorkerRail";
+import DoneList from "./DoneList";
 import AgentShot from "./AgentShot";
 
 type Props = {
@@ -769,6 +770,8 @@ function VerificationSection({
           ))}
         </ul>
       )}
+
+      {verification.state === "done" && <DoneList points={verification.report.done ?? []} />}
 
       <ul className="checks">
         {checks.map((check, i) => (

@@ -271,6 +271,17 @@ pub fn suggest_body(
         for check in &report.checks {
             body.push_str(&format!("- {}: {}\n", check.name, check.summary));
         }
+        if !report.done.is_empty() {
+            body.push_str("\n### Agreed as done\n\n");
+            for point in &report.done {
+                use crate::done::DoneStatus;
+                body.push_str(&match point.status {
+                    DoneStatus::Met => format!("- [x] {}\n", point.text),
+                    DoneStatus::Unmet => format!("- [ ] {} (not met)\n", point.text),
+                    _ => format!("- [ ] {} (not confirmed)\n", point.text),
+                });
+            }
+        }
     }
     body.push_str("\n\n---\n_Made with Meridian._\n");
     body

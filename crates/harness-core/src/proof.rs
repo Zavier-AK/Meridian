@@ -127,14 +127,21 @@ impl Drop for Served {
         // `npm run dev` starts children of its own; stopping only the shell would leave
         // the dev server holding the port. They share the process group started here.
         if let Some(pgid) = self.pgid {
-            let _ = std::process::Command::new("kill")
-                .arg("-TERM")
-                .arg(format!("-{pgid}"))
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            signal_group(pgid, "TERM");
         }
     }
+}
+
+/// Send `signal` to a whole process group.
+///
+/// Through the shell's own `kill`, never the `kill` program: Linux's (procps-ng 4.0) reads
+/// `kill -TERM -1234` as process -1, which is every process the user owns.
+pub fn signal_group(pgid: u32, signal: &str) {
+    let _ = std::process::Command::new("sh")
+        .args(["-c", &format!("kill -{signal} -{pgid}")])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
 }
 
 fn start(cwd: &Path, config: &PreviewConfig) -> Result<Served> {

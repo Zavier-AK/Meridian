@@ -345,7 +345,12 @@ export type VerificationReport = {
   rigor_reason?: string;
   /** Screenshots of the running app, before and after the change. */
   shots?: ProofShot[];
+  /** What was agreed "done" means before the work began, and how the change measured up. */
+  done?: DonePoint[];
 };
+
+/** Mirrors `done::DoneItem`. `unsure`: a reviewer couldn't tell; `unchecked`: nothing looked. */
+export type DonePoint = { text: string; status: "met" | "unmet" | "unsure" | "unchecked"; evidence?: string };
 
 export type ProofShot = { page: string; when: "before" | "after"; path: string; note?: string };
 
@@ -571,6 +576,9 @@ export type StepInput = {
   task: string;
   context_files: string[];
   depends_on: string[];
+  rigor?: "quick" | "standard" | "thorough";
+  /** What must be true for the step to be finished; each point is checked. */
+  done_when?: string[];
 };
 
 export type StepState =

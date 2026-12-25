@@ -1066,9 +1066,7 @@ async fn run_check(
         Err(_) => {
             // The whole group, so a test runner it started doesn't outlive it.
             if let Some(pid) = pid {
-                let _ = std::process::Command::new("kill")
-                    .args(["-KILL", &format!("-{pid}")])
-                    .status();
+                harness_core::proof::signal_group(pid, "KILL");
             }
             Ok((
                 None,

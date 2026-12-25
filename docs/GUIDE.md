@@ -347,9 +347,30 @@ cheapest first:
    and its verdict wins. So a cheap local model can handle the easy majority, and Opus
    is only spent on changes that worried it.
 
+**What "done" means is agreed before the work starts.** For work that changes files, the
+head agent writes down two to five points that make it finished, drawn from what you asked
+for. They sit under **Done when:** at the end of the task, so on **Ask** you can edit them on
+the approval card, and a plan step has a *Done when* box. You can write the list yourself in a
+request too: a line saying `Done when:` with one `- ` point per line. The worker is given the
+points, and the card shows how each came out, with what shows it:
+
+- **Met** or **not met** is the reviewer's answer from reading the code, never the worker's
+  word. The reviewer also sees what you said when you sent the change back, so a point you
+  have since dropped isn't held against it.
+- A point that just says one of your own commands passes (``- `cargo test` passes``) is
+  settled by running it. A command you haven't put in `[verify] commands` is never run
+  because a list mentions it.
+- **Couldn't be confirmed** means the reviewer looked and couldn't tell. **Not checked** means
+  there was no reviewer to ask.
+
+A point that isn't met makes the change at least medium risk, gets the second reviewer's
+opinion, and goes back to the worker like a failed check. A change with a point not met or
+not confirmed never lands by itself. With no reviewer set up, points don't hold a change
+back; they only say nobody checked them.
+
 **Failures are fixed before you look.** When a command fails, the change no longer merges
-with your branch, or the reviewer calls it high risk (or makes a high-severity finding),
-the change goes straight back to the same worker with exactly what failed and the
+with your branch, an agreed point isn't met, or the reviewer calls it high risk (or makes
+a high-severity finding), the change goes straight back to the same worker with exactly what failed and the
 commands it must pass. It's checked again from scratch when it's done. That happens up to
 `[verify] fix_rounds` times (2 unless you set it, at most 5; also in Settings › Checks),
 and only then does the change reach you, with "sent back 2 times automatically and still
@@ -363,8 +384,8 @@ goes back on its own.
 
 - **Quick** for prose-only changes (Markdown and text, under 250 lines) or when the head
   agent delegated with `rigor: quick`. The reviewer is skipped when your commands will run
-  anyway (with no commands it still runs, so nothing goes unchecked), and failures go back
-  at most once.
+  anyway (with no commands, or with an agreed point they don't settle, it still runs), and
+  failures go back at most once.
 - **Standard** for everything else: `[verify]` as written.
 - **Thorough** for anything that touches sensitive paths or is very large, whatever was
   asked, or when the head agent delegated with `rigor: thorough` (plan steps take it too).
@@ -585,8 +606,8 @@ investigation isn't planned at all: the head agent hands it to one reviewer. The
 markdown". The running view is borrowed from Vibe Kanban's lanes.
 
 - **Before it runs** (on **Ask**), you can:
-  - edit any task, retitle a step, switch its role, or remove it (whatever depended on
-    it is unhooked);
+  - edit any task and what *done* means for it, retitle a step, switch its role, or
+    remove it (whatever depended on it is unhooked);
   - comment on individual steps, or on the plan as a whole;
   - **Send feedback**, which gives your comments and edits to the head agent to revise;
   - **Run plan**, which starts it.

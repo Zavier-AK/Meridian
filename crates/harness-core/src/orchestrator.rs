@@ -194,6 +194,12 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          themselves); otherwise tell them it is waiting for their review.\n\
          - `delegate` takes an optional `rigor`: `quick` for a small, low-stakes edit, \
          `thorough` where a mistake is expensive. Leave it out for most work.\n\
+         - Before work that changes files starts, settle what finished means: two to five \
+         short points, each something a reviewer could check in the result, drawn from what \
+         the person asked for and not adding to it. Pass them as `done_when` to `delegate` \
+         or on a plan step; for a subagent, end its prompt with a line \"Done when:\" and one \
+         \"- \" bullet per point. Each is checked before the person sees the change. Skip it \
+         for reviews, investigations and trivial edits.\n\
          - A change whose checks fail goes back to its worker by itself, with what failed, \
          a couple of times before anyone looks. When you are told checks still failed, or \
          a result misses something, send it back to the same worker with `revise` and \

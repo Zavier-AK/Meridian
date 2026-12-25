@@ -235,6 +235,7 @@ impl Harness {
                             // A step that builds on others starts knowing what they did:
                             // its brief carries their reports and the files they changed.
                             let mut input = step.input.clone();
+                            input.task = crate::done::with_points(&input.task, &input.done_when);
                             let handover = self.handover(&plan, &input.depends_on).await;
                             if !handover.is_empty() {
                                 input.task = format!("{}\n\n{handover}", input.task.trim_end());
@@ -326,8 +327,8 @@ impl Harness {
             return String::new();
         }
         format!(
-            "This builds on earlier steps of the same plan, which have landed. What they \
-             reported:\n{}",
+            "{}, which have landed. What they reported:\n{}",
+            crate::done::HANDOVER,
             lines.join("\n")
         )
     }
