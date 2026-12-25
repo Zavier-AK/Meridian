@@ -202,6 +202,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
         rigor: None,
         done_when: vec![],
+        difficulty: None,
     }
 }
 
@@ -373,6 +374,7 @@ async fn c1_state_read_after_a_reopen_matches_what_happened() {
                     cwd: String::new(),
                     number: 1,
                     task: "WRITE:crash.txt:c".into(),
+                    model_reason: None,
                 },
             )
             .unwrap();
@@ -1124,6 +1126,7 @@ async fn c4_an_older_database_without_queued_events_still_opens() {
                 cwd: String::new(),
                 number: 1,
                 task: "SLOW:a.txt:a".into(),
+                model_reason: None,
             },
             HarnessEvent::WorkerSpawned {
                 worker_id: "w-done".into(),
@@ -1134,6 +1137,7 @@ async fn c4_an_older_database_without_queued_events_still_opens() {
                 cwd: String::new(),
                 number: 2,
                 task: "look".into(),
+                model_reason: None,
             },
             HarnessEvent::WorkerFinished {
                 worker_id: "w-done".into(),

@@ -137,7 +137,7 @@ const QUESTION_STARTS: &[&str] = &[
     "who ",
     "when ",
 ];
-const HIGH_RISK_WORDS: &[&str] = &[
+pub(crate) const HIGH_RISK_WORDS: &[&str] = &[
     "migration",
     "auth",
     "oauth",
@@ -291,7 +291,7 @@ const ENDINGS: &[&str] = &[
 
 /// Any of `terms` in `text`, each starting at a word boundary and ending at one, or
 /// with one of the `ENDINGS`.
-fn has_term(text: &str, terms: &[&str]) -> bool {
+pub(crate) fn has_term(text: &str, terms: &[&str]) -> bool {
     terms.iter().any(|term| {
         text.match_indices(term).any(|(at, _)| {
             let starts_word = !term.starts_with(char::is_alphanumeric)
@@ -332,7 +332,7 @@ fn starts_with_word(text: &str, word: &str) -> bool {
 
 /// Lower-cased, with typographic apostrophes and odd spaces made plain, so "What’s"
 /// typed on a phone reads the same as "what's".
-fn normalized(message: &str) -> String {
+pub(crate) fn normalized(message: &str) -> String {
     message
         .trim()
         .to_lowercase()
@@ -589,6 +589,8 @@ impl Decider for Haiku {
                 base_url: None,
                 provider_opts: Default::default(),
                 fallback_role: None,
+                easy_model: None,
+                hard_model: None,
                 max_turns: Some(1),
             },
             // Long messages are cut: the start says what kind of work it is.

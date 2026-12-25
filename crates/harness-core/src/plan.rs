@@ -43,6 +43,11 @@ pub struct StepInput {
     /// five short points someone could check in the result. A reviewer answers each one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub done_when: Vec<String>,
+    /// `easy` for a small, fully specified change in one place (runs on a lighter model),
+    /// `hard` for work that needs design or real digging (a stronger one). Leave it out
+    /// for the rest, or when unsure: Meridian then judges by the wording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<crate::difficulty::Difficulty>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -273,6 +278,7 @@ mod tests {
             depends_on: deps.iter().map(|d| d.to_string()).collect(),
             rigor: None,
             done_when: vec![],
+            difficulty: None,
         }
     }
 

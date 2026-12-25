@@ -44,6 +44,7 @@ function inputOf(step: PlanStep): StepInput {
     depends_on: step.depends_on,
     rigor: step.rigor,
     done_when: step.done_when ?? [],
+    difficulty: step.difficulty,
   };
 }
 

@@ -97,7 +97,7 @@ impl Harness {
         ) {
             bail!("its checks are still running — send the comments when they finish");
         }
-        let role = self.registry.read().await.get(&record.role)?.clone();
+        let mut role = self.registry.read().await.get(&record.role)?.clone();
 
         // Claimed in one step, checked and taken together: two sends-back at once (the
         // person's and the head agent's) must not both start a pass on one worktree.
@@ -136,6 +136,23 @@ impl Harness {
             format!("{}\n\n---\n\n{feedback}", record.task.trim())
         };
 
+        // What it ran on wasn't enough, so the next pass may get a stronger model. After a
+        // restart the choice is made again from the task, which gives the same answer.
+        let before = match self.choices.read().await.get(worker_id) {
+            Some(choice) => choice.difficulty,
+            None => {
+                let rigor = self.rigors.read().await.get(worker_id).copied();
+                crate::difficulty::judge(&record.task, 0, rigor).difficulty
+            }
+        };
+        let failed_rounds = if by == RevisedBy::Checks {
+            self.auto_fix_rounds(worker_id).await
+        } else {
+            0
+        };
+        let call = crate::difficulty::after_send_back(before, failed_rounds);
+        let model_reason = self.fit_model(worker_id, &mut role, &call).await;
+
         // Before returning, so nobody reads the old pass's "done" as this one's.
         self.set_status(worker_id, WorkerStatus::Preparing).await;
         self.record(HarnessEvent::WorkerRevising {
@@ -143,6 +160,8 @@ impl Harness {
             revision,
             feedback,
             by,
+            model: role.model.clone(),
+            model_reason,
         })
         .await;
 

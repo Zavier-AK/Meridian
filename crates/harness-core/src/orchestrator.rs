@@ -194,6 +194,12 @@ pub fn orchestrator_brief_with(roles: &[crate::engine::RoleInfo], native: &[Stri
          themselves); otherwise tell them it is waiting for their review.\n\
          - `delegate` takes an optional `rigor`: `quick` for a small, low-stakes edit, \
          `thorough` where a mistake is expensive. Leave it out for most work.\n\
+         - Pick a role for what it does, not for its model: Meridian runs easy tasks on a \
+         lighter model and hard ones on a stronger one by itself, so don't set `model` on a \
+         subagent. It judges by the wording alone, so when you can tell, say so: easy is a \
+         small, fully specified change in one place, hard needs design or real digging. \
+         Say it with `difficulty` (`easy` or `hard`) on `delegate` or a plan step, or a line \
+         \"Difficulty: hard\" in a subagent's prompt.\n\
          - Before work that changes files starts, settle what finished means: two to five \
          short points, each something a reviewer could check in the result, drawn from what \
          the person asked for and not adding to it. Pass them as `done_when` to `delegate` \
@@ -260,6 +266,8 @@ pub fn orchestrator_role(model: Option<String>, max_turns: Option<u32>) -> Role 
         base_url: None,
         provider_opts: Default::default(),
         fallback_role: None,
+        easy_model: None,
+        hard_model: None,
         max_turns,
     }
 }

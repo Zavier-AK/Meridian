@@ -255,6 +255,7 @@ impl Harness {
             // not know a worker ran natively rather than as a process of ours.
             HarnessEvent::SubagentStarted {
                 task_id,
+                tool_use_id,
                 subagent_type,
                 description,
                 done_when,
@@ -263,7 +264,8 @@ impl Harness {
                 // The card shows the short description; what was agreed as done goes with
                 // it, for the merge check to read.
                 let task = crate::done::with_points(description, done_when);
-                self.native_started(task_id, subagent_type, &task).await;
+                self.native_started(task_id, tool_use_id, subagent_type, &task)
+                    .await;
             }
 
             HarnessEvent::SubagentProgress {
@@ -303,7 +305,12 @@ impl Harness {
             } if provider == "claude" => {
                 if !windows.is_empty() {
                     let observed = time::OffsetDateTime::now_utc().unix_timestamp();
-                    *self.claude_quota.write().await = Some((observed, windows.clone()));
+                    let mut quota = self.claude_quota.write().await;
+                    // For the hook that sets a native subagent's model.
+                    if quota.as_ref().map(|(_, known)| known) != Some(windows) {
+                        crate::difficulty::save_windows(self.workspaces.project_root(), windows);
+                    }
+                    *quota = Some((observed, windows.clone()));
                 }
                 // The server saying no is a firmer signal than a retry, and it arrives
                 // before the turn has been spent waiting on one.
@@ -369,7 +376,13 @@ impl Harness {
     }
 
     /// A native subagent started: register it as a worker.
-    async fn native_started(&self, task_id: &str, subagent_type: &str, task: &str) {
+    async fn native_started(
+        &self,
+        task_id: &str,
+        tool_use_id: &str,
+        subagent_type: &str,
+        task: &str,
+    ) {
         let worker_id = crate::native::worker_id(task_id);
         // A role from roles.toml gets its worktree from our hook. Claude Code's built-in
         // subagents (Explore, general-purpose) have no role here, run in the project with
@@ -387,7 +400,19 @@ impl Harness {
         } else {
             crate::roles::Isolation::None
         };
-        let model = role.as_ref().and_then(|r| r.model.clone());
+        // What the hook set as Claude Code started it, if anything.
+        let choice = crate::difficulty::take_choice(self.workspaces.project_root(), tool_use_id);
+        let model_reason = choice
+            .as_ref()
+            .filter(|c| c.model.is_some())
+            .map(|c| format!("{}: {}", c.difficulty.as_str(), c.reason));
+        let model = choice
+            .as_ref()
+            .and_then(|c| c.model.clone())
+            .or_else(|| role.as_ref().and_then(|r| r.model.clone()));
+        if let Some(choice) = choice {
+            self.choices.write().await.insert(worker_id.clone(), choice);
+        }
         let cwd = if native {
             self.workspaces
                 .project_root()
@@ -430,6 +455,7 @@ impl Harness {
             cwd: cwd.display().to_string(),
             number: 0,
             task: task.to_string(),
+            model_reason,
         })
         .await;
     }
@@ -473,6 +499,14 @@ impl Harness {
             }
         }
 
+        let model = self
+            .choices
+            .read()
+            .await
+            .get(&worker_id)
+            .and_then(|c| c.model.clone())
+            .or_else(|| role.as_ref().and_then(|r| r.model.clone()));
+
         let is_error = status != "completed";
         // The notification reports one total, not an input/output split. It is recorded as
         // input so the window's total is right; the split is not knowable from here.
@@ -487,7 +521,7 @@ impl Harness {
                     &self.session_id,
                     &worker_id,
                     Provider::Claude.as_str(),
-                    role.as_ref().and_then(|r| r.model.as_deref()),
+                    model.as_deref(),
                     &usage,
                     None,
                 )

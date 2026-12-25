@@ -102,6 +102,7 @@ impl Harness {
             cwd: String::new(),
             number: 0,
             task: String::new(),
+            model_reason: None,
         })
         .await;
         self.record(HarnessEvent::WorkerFinished {

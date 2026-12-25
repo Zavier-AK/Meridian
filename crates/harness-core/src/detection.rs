@@ -77,6 +77,17 @@ pub struct RoleModelPatch {
     pub provider_opts: BTreeMap<String, String>,
 }
 
+impl RoleModelPatch {
+    /// Whether this moves `role` onto another backend, not just another of its models.
+    pub fn changes_backend(&self, role: &Role) -> bool {
+        self.provider
+            .as_deref()
+            .is_some_and(|provider| provider != role.provider.as_str())
+            || self.base_url != role.base_url
+            || self.provider_opts != role.provider_opts
+    }
+}
+
 pub async fn detect_backends() -> Vec<DetectedBackend> {
     let claude = cli_backend(
         "claude",
@@ -449,6 +460,10 @@ pub fn apply_to_role(role: &Role, patch: &RoleModelPatch) -> anyhow::Result<Role
     let mut patched = role.clone();
     if let Some(provider) = &patch.provider {
         patched.provider = parse_provider(provider)?;
+    }
+    if patch.changes_backend(role) {
+        patched.easy_model = None;
+        patched.hard_model = None;
     }
     patched.model = Some(patch.model.clone());
     patched.base_url = patch.base_url.clone();

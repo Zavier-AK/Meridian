@@ -339,19 +339,25 @@ impl Harness {
         let mut out = Vec::new();
         for worker in workers {
             let role = registry.roles.get(&worker.role);
+            let choice = self.choices.read().await.get(&worker.id).cloned();
+            let chosen = choice.filter(|c| c.model.is_some());
             out.push(HarnessEvent::WorkerSpawned {
                 worker_id: worker.id.clone(),
                 role: worker.role.clone(),
                 provider: role
                     .map(|r| r.provider.as_str().to_string())
                     .unwrap_or_default(),
-                model: role.and_then(|r| r.model.clone()),
+                model: chosen
+                    .as_ref()
+                    .and_then(|c| c.model.clone())
+                    .or_else(|| role.and_then(|r| r.model.clone())),
                 isolation: role
                     .map(|r| r.isolation.as_str().to_string())
                     .unwrap_or_default(),
                 cwd: String::new(),
                 number: numbers.get(&worker.id).copied().unwrap_or(0),
                 task: worker.task.clone(),
+                model_reason: chosen.map(|c| format!("{}: {}", c.difficulty.as_str(), c.reason)),
             });
             // Its saved transcript, the latest lines, so its card shows what it did.
             let history = self
