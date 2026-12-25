@@ -19,7 +19,7 @@ use crate::roles::{Provider, Role};
 /// How a role's use is paid for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Meter {
-    /// A subscription with a five-hour window, by provider (`claude`, `codex`).
+    /// A subscription with a five-hour window, by provider (`claude`, `codex`, `antigravity`).
     Subscription(&'static str),
     /// Runs on this machine: no window to run out of.
     Local,
@@ -51,6 +51,7 @@ pub fn meter(role: &Role) -> Meter {
                 Meter::Subscription("codex")
             }
         }
+        Provider::Antigravity => Meter::Subscription("antigravity"),
         Provider::OpenaiCompat if role.base_url.as_deref().is_some_and(is_local_url) => {
             Meter::Local
         }
@@ -123,6 +124,10 @@ isolation = "worktree"
 provider = "codex"
 isolation = "worktree"
 provider_opts = { model_provider = "lmstudio" }
+[roles.gemini]
+provider = "antigravity"
+model = "gemini-4-argon"
+isolation = "worktree"
 [roles.quick]
 provider = "openai_compat"
 base_url = "http://localhost:1234/v1"
@@ -143,6 +148,10 @@ isolation = "worktree"
         assert_eq!(
             meter(&r.roles["codex_builder"]),
             Meter::Subscription("codex")
+        );
+        assert_eq!(
+            meter(&r.roles["gemini"]),
+            Meter::Subscription("antigravity")
         );
         assert_eq!(meter(&r.roles["qwen"]), Meter::Local);
         assert_eq!(meter(&r.roles["quick"]), Meter::Local);

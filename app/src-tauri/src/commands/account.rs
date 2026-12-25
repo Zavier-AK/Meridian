@@ -175,8 +175,10 @@ pub(crate) async fn quotas(state: State<'_, AppState>) -> Result<QuotaReport, St
         }
     }
 
+    // Asking Gemini's CLI can take seconds; nothing else should wait on it.
+    drop(projects);
     Ok(QuotaReport {
-        providers: harness_core::quota::all_quotas(claude),
+        providers: harness_core::quota::all_quotas(claude).await,
         rate_limited: limited,
     })
 }

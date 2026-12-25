@@ -3,6 +3,7 @@
 //! Dispatch is a plain enum rather than a trait object: the set of backends is closed and
 //! small, and this keeps the whole layer free of `async_trait` indirection.
 
+pub mod antigravity;
 pub mod claude;
 pub mod claude_stream;
 pub mod codex;
@@ -52,6 +53,7 @@ pub async fn run_worker(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcom
     match spec.role.provider {
         Provider::Claude | Provider::Openrouter => claude::run(spec, sink).await,
         Provider::Codex => codex::run(spec, sink).await,
+        Provider::Antigravity => antigravity::run(spec, sink).await,
         Provider::OpenaiCompat => openai_compat::run(spec, sink).await,
         Provider::Mock => mock::run(spec, sink).await,
     }

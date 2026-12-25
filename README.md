@@ -71,8 +71,8 @@ but haven't been tried in the Mac app yet.
 
 - **Delegates in parallel.** Ask for a change; the head agent splits it up and hands the
   pieces to workers (builders, testers, reviewers), each builder in its own worktree on its
-  own branch. Claude, Codex and local models (Ollama, LM Studio) can all be workers, and so
-  can any [OpenRouter](docs/GUIDE.md#openrouter) model, on a per-token key.
+  own branch. Claude, Codex, [Gemini](docs/GUIDE.md#gemini-on-a-google-ai-plan) and local models
+  (Ollama, LM Studio) can all be workers, and so can any [OpenRouter](docs/GUIDE.md#openrouter) model, on a per-token key.
 - **Works across repositories.** Name a project in the chat, ask for something that spans
   several, or have the head agent start a new repository.
 - **Plans and night shifts.** Multi-step work becomes a plan on a board, which runs by itself
@@ -154,7 +154,7 @@ but haven't been tried in the Mac app yet.
 
 You need a Mac with macOS 11 or later, Rust, Node 20+, `git`, and `cmake` for voice
 (`brew install cmake`). Install the agent CLIs you want and sign in: `claude` (`claude
-auth login`), `codex` (`codex login`), and optionally Ollama or LM Studio for local
+auth login`), `codex` (`codex login`), `agy` for Gemini on a Google AI plan (`agy login`), and optionally Ollama or LM Studio for local
 models. For GitHub features, install `gh` and sign in with `gh auth login`.
 
 ```bash
@@ -185,7 +185,7 @@ cargo run -p harness-cli -- chat "Plan the change, then delegate it."
 Meridian (Tauri + React)
 └── harness-core — the engine, no GUI
     ├── head agent: one long-lived `claude` process with delegation tools (MCP, loopback only)
-    ├── workers: claude │ codex │ local models │ OpenRouter — each in a git worktree, read-only checkout, or none
+    ├── workers: claude │ codex │ gemini │ local models │ OpenRouter — each in a git worktree, read-only checkout, or none
     ├── checks: your commands + an AI reviewer → a risk level per change
     └── SQLite: sessions, runs, events, usage
 ```

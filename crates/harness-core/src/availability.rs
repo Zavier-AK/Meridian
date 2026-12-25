@@ -127,6 +127,17 @@ pub async fn probe_in_path(role: &Role, path_value: &OsStr) -> Availability {
             }
         }
 
+        // Whether it is signed in shows only when it runs; a run that isn't says so.
+        Provider::Antigravity => {
+            if binary_in_path(crate::agents::antigravity::BINARY, path_value) {
+                Availability::yes()
+            } else {
+                Availability::no(
+                    "the `agy` CLI is not on PATH — install Google's Antigravity CLI, then `agy login`",
+                )
+            }
+        }
+
         Provider::Openrouter => {
             if !binary_in_path("claude", path_value) {
                 return Availability::no(
@@ -293,6 +304,10 @@ mod tests {
         let codex = probe_in_path(&role(Provider::Codex), empty).await;
         assert!(!codex.available);
         assert!(codex.reason.unwrap().contains("codex login"));
+
+        let gemini = probe_in_path(&role(Provider::Antigravity), empty).await;
+        assert!(!gemini.available);
+        assert!(gemini.reason.unwrap().contains("agy login"));
     }
 
     #[tokio::test]

@@ -34,6 +34,8 @@ pub fn family(role: &Role) -> String {
                 "openai".into()
             }
         }
+        // Spelled as OpenRouter spells it, so Gemini is one vendor whichever way it runs.
+        Provider::Antigravity => "google".into(),
         // OpenRouter model ids name their vendor: `anthropic/claude-…`, `openai/gpt-…`.
         Provider::Openrouter => role
             .model

@@ -110,8 +110,8 @@ commands = []
 #   budget_tokens_5h     — optional: fresh tokens (input, cache writes and
 #                          output; not cache reads) this project may spend in
 #                          any five hours before new workers are refused.
-#   hold_at_window_percent — workers that edit files on Claude or Codex wait
-#                          for the five-hour window to reset once it is this
+#   hold_at_window_percent — workers that edit files on Claude, Codex or Gemini
+#                          wait for the five-hour window to reset once it is this
 #                          many percent used (default 90; 0 never holds).
 #   stall_secs           — a worker that shows no progress this long (three
 #                          times as long while one of its tools runs) is
@@ -165,6 +165,28 @@ isolation = "readonly"
 tools     = ["Read", "Bash"]
 brief     = "Review the change for correctness and risk. Report findings; do not fix them."
 max_turns = 30
+
+# ---------------------------------------------------------------------------
+# Gemini on a Google AI Pro or Ultra plan, through Google's Antigravity CLI.
+#
+# Off until you want it: Google may train on Antigravity sessions unless you
+# turn that off in its /config. Install `agy`, run `agy login`, then either pick
+# a Gemini model for a role in Settings › Build or uncomment one of these. Set
+# `model` to an id that `agy models` lists. See "Gemini on a Google AI plan" in
+# docs/GUIDE.md.
+# ---------------------------------------------------------------------------
+
+# [roles.gemini_builder]
+# provider  = "antigravity"
+# model     = "gemini-4-argon"
+# isolation = "worktree"
+# brief     = "Implement the change in your worktree. Run the project's tests before reporting done."
+
+# [roles.gemini_reviewer]
+# provider  = "antigravity"
+# model     = "gemini-4-argon"
+# isolation = "readonly"
+# brief     = "Review the change for correctness and risk. Report findings; do not fix them."
 
 # ---------------------------------------------------------------------------
 # Local — free, unlimited, and no subscription quota.
