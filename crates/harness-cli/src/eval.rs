@@ -1244,8 +1244,8 @@ pub fn summarize(records: &[RunRecord]) -> Summary {
         mean_wall_secs: mean(records.iter().map(|r| r.wall_secs)),
         mean_tokens: mean(records.iter().map(|r| r.tokens.total() as f64)),
         mean_cost_usd: mean(records.iter().map(|r| r.cost_usd)),
-        cost_per_pass_usd: (passes > 0).then(|| total_cost / passes as f64),
-        tokens_per_pass: (passes > 0).then(|| total_tokens / passes as f64),
+        cost_per_pass_usd: (passes > 0).then_some(total_cost / passes as f64),
+        tokens_per_pass: (passes > 0).then_some(total_tokens / passes as f64),
         tasks,
     }
 }
