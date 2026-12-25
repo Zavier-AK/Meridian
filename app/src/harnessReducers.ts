@@ -274,6 +274,8 @@ export function reduceWorkers(
           number: event.number || undefined,
           role: event.role,
           provider: event.provider,
+          model: event.model ?? undefined,
+          modelReason: event.model_reason,
           isolation: event.isolation,
           cwd: event.cwd,
           status: "running",
@@ -355,6 +357,8 @@ export function reduceWorkers(
           verification: null,
           currentTool: null,
           revision: event.revision,
+          model: event.model ?? existing.model,
+          modelReason: event.model_reason,
         },
       };
     }

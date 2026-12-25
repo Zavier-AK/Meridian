@@ -32,7 +32,7 @@ export type HarnessEvent =
   | { type: "tool_result"; run_id: string; tool_use_id: string; content: string; is_error: boolean }
   | { type: "tool_image"; run_id: string; tool_use_id: string; media_type: string; path?: string }
   | { type: "subagent_started"; run_id: string; task_id: string; tool_use_id: string; subagent_type: string; description: string }
-  | { type: "worker_spawned"; worker_id: string; role: string; provider: string; model: string | null; isolation: string; cwd: string; number?: number; task?: string }
+  | { type: "worker_spawned"; worker_id: string; role: string; provider: string; model: string | null; isolation: string; cwd: string; number?: number; task?: string; model_reason?: string }
   | { type: "worker_status_changed"; worker_id: string; status: WorkerStatus }
   | { type: "watch_updated"; finding: WatchFinding }
   | { type: "worker_held"; worker_id: string; role: string; task: string; reason: string; until: number }
@@ -40,7 +40,7 @@ export type HarnessEvent =
   | { type: "worker_finished"; worker_id: string; summary: string; usage: Usage; diff: DiffStat | null; is_error: boolean }
   | { type: "merge_requested"; worker_id: string; branch: string; diff: DiffStat }
   | { type: "worker_routed"; worker_id: string; from: string; to: string; reason: string }
-  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string; by?: "person" | "head" | "checks" | "supervisor" }
+  | { type: "worker_revising"; worker_id: string; revision: number; feedback: string; by?: "person" | "head" | "checks" | "supervisor"; model?: string; model_reason?: string }
   | { type: "pull_request_opened"; worker_id: string; url: string; number: number | null; remote_branch: string }
   | { type: "delegation_requested"; worker_id: string; role: string; task: string }
   | { type: "delegation_approved"; worker_id: string }
@@ -179,6 +179,9 @@ export type Worker = {
   number?: number;
   role: string;
   provider: string;
+  /** What it runs on, and why when that isn't its role's own model ("easy: a small edit"). */
+  model?: string;
+  modelReason?: string;
   isolation: string;
   cwd: string;
   status: WorkerStatus;
@@ -579,6 +582,8 @@ export type StepInput = {
   rigor?: "quick" | "standard" | "thorough";
   /** What must be true for the step to be finished; each point is checked. */
   done_when?: string[];
+  /** Set only when the head agent judged the step itself; Meridian judges it otherwise. */
+  difficulty?: "easy" | "normal" | "hard";
 };
 
 export type StepState =

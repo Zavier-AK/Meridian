@@ -13,7 +13,7 @@ const plan = (status: Plan["status"]): Plan => ({
   steps: [
     {
       id: "a", title: "Button", role: "builder", task: "Add it", context_files: [], depends_on: [],
-      rigor: "thorough", done_when: ["it saves a CSV"], state: "planned", worker_id: null, note: null,
+      rigor: "thorough", done_when: ["it saves a CSV"], difficulty: "hard", state: "planned", worker_id: null, note: null,
     },
   ],
 });
@@ -36,5 +36,5 @@ it("resumes a paused plan with its steps exactly as they were", () => {
   board("paused", onRun);
   fireEvent.click(screen.getByText("Resume plan"));
   // The engine refuses to resume a plan whose steps differ in anything.
-  expect(onRun.mock.calls[0][0][0]).toMatchObject({ rigor: "thorough", done_when: ["it saves a CSV"] });
+  expect(onRun.mock.calls[0][0][0]).toMatchObject({ rigor: "thorough", done_when: ["it saves a CSV"], difficulty: "hard" });
 });

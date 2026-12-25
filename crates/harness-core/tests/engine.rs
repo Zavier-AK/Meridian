@@ -1569,6 +1569,7 @@ fn plan_step(id: &str, task: &str, deps: &[&str]) -> StepInput {
         depends_on: deps.iter().map(|d| d.to_string()).collect(),
         rigor: None,
         done_when: vec![],
+        difficulty: None,
     }
 }
 
@@ -4283,4 +4284,211 @@ async fn a_plan_step_carries_its_points_to_its_worker() {
     let worker = plan.steps[0].worker_id.clone().unwrap();
     let task = f.harness.worker(&worker).await.unwrap().task;
     assert!(task.ends_with("Done when:\n- a.md exists"), "{task}");
+}
+
+// ------------------------------------------------------- the model for the task
+
+/// `ROLES` with the mock builder naming a model for each difficulty.
+fn tiered() -> String {
+    ROLES.replace(
+        "[roles.local_builder]\nprovider = \"mock\"\n",
+        "[roles.local_builder]\nprovider = \"mock\"\nmodel = \"mid\"\neasy_model = \"small\"\n\
+         hard_model = \"big\"\n",
+    )
+}
+
+fn spawned_on(events: &[HarnessEvent]) -> Vec<(Option<String>, Option<String>)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            HarnessEvent::WorkerSpawned {
+                model,
+                model_reason,
+                ..
+            } => Some((model.clone(), model_reason.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_worker_runs_on_the_model_its_task_calls_for() {
+    let mut f = fixture_with(&tiered()).await;
+    for (task, expected) in [
+        ("WRITE:a.txt:fix the typo in the heading", "small"),
+        ("WRITE:b.txt:add an export button", "mid"),
+        (
+            "WRITE:c.txt:find the root cause of the intermittent sync failure",
+            "big",
+        ),
+        (
+            "WRITE:d.txt:add an export button\n\nDifficulty: hard",
+            "big",
+        ),
+    ] {
+        f.harness
+            .delegate("local_builder", task, vec![])
+            .await
+            .unwrap();
+        let spawned = spawned_on(&drain(&mut f.events));
+        let (model, reason) = &spawned[0];
+        assert_eq!(model.as_deref(), Some(expected), "{task}");
+        assert_eq!(reason.is_some(), expected != "mid", "{task}");
+    }
+}
+
+#[tokio::test]
+async fn thorough_work_never_gets_the_lighter_model_and_off_means_off() {
+    use harness_core::rigor::Rigor;
+    let task = "WRITE:a.txt:fix the typo in the heading";
+    let mut f = fixture_with(&tiered()).await;
+    f.harness
+        .delegate_with("local_builder", task, vec![], Some(Rigor::Thorough))
+        .await
+        .unwrap();
+    assert_eq!(
+        spawned_on(&drain(&mut f.events))[0].0.as_deref(),
+        Some("mid")
+    );
+
+    let off = format!("{}\n[limits]\nmatch_difficulty = false\n", tiered());
+    let mut f = fixture_with(&off).await;
+    f.harness
+        .delegate("local_builder", task, vec![])
+        .await
+        .unwrap();
+    assert_eq!(
+        spawned_on(&drain(&mut f.events))[0],
+        (Some("mid".into()), None)
+    );
+}
+
+#[tokio::test]
+async fn work_that_keeps_failing_its_checks_moves_up_a_model() {
+    let roles = format!(
+        "{}\n[verify]\ncommands = [\"exit 1\"]\nfix_rounds = 2\n",
+        tiered()
+    );
+    let models = |events: &[HarnessEvent]| -> Vec<Option<String>> {
+        events
+            .iter()
+            .filter_map(|e| match e {
+                HarnessEvent::WorkerRevising { model, .. } => Some(model.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    // Code, not prose: a prose change is checked as quick and gets one round.
+    for (task, expected) in [
+        // Easy work is only ever tried once on the lighter model.
+        ("WRITE:a.rs:fix the typo in the heading", ["mid", "big"]),
+        ("WRITE:a.rs:add an export button", ["mid", "big"]),
+    ] {
+        let mut f = fixture_with(&roles).await;
+        let record = f
+            .harness
+            .delegate("local_builder", task, vec![])
+            .await
+            .unwrap();
+        f.harness.propose_finished(&record).await;
+        let mut seen = Vec::new();
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while models(&seen).len() < 2 {
+            assert!(std::time::Instant::now() < deadline, "{:?}", models(&seen));
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            seen.extend(drain(&mut f.events));
+        }
+        let expected: Vec<_> = expected.iter().map(|m| Some(m.to_string())).collect();
+        assert_eq!(models(&seen), expected, "{task}");
+    }
+}
+
+#[tokio::test]
+async fn hard_work_is_not_handed_to_a_local_model_when_the_window_fills() {
+    let task = "WRITE:a.txt:find the root cause of the intermittent sync failure";
+    // Stopped before it would run the real CLI: only where it goes matters here.
+    let mut f = fixture().await;
+    claude_at(&f, 85.0).await;
+    let id = f
+        .harness
+        .delegate_async("builder", task, vec![])
+        .await
+        .unwrap();
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while spawned_on(&seen).is_empty() {
+        assert!(std::time::Instant::now() < deadline, "never started");
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        seen.extend(drain(&mut f.events));
+    }
+    f.harness.cancel_worker(&id).await;
+    assert!(!seen
+        .iter()
+        .any(|e| matches!(e, HarnessEvent::WorkerRouted { .. })));
+    // Nor on the stronger model, with so little left.
+    assert_eq!(spawned_on(&seen)[0].0.as_deref(), Some("sonnet"));
+}
+
+#[tokio::test]
+async fn a_native_subagent_gets_its_model_from_the_hook_and_its_card_says_so() {
+    let mut f = fixture().await;
+    std::fs::write(f.root.join("roles.toml"), ROLES).unwrap();
+    let call = |id: &str, input: serde_json::Value| {
+        serde_json::json!({
+            "cwd": f.root, "tool_name": "Agent", "tool_use_id": id, "tool_input": input,
+        })
+        .to_string()
+    };
+    let answer = |out: Option<String>| -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&out.unwrap()).unwrap()["hookSpecificOutput"]
+            .clone()
+    };
+    let hook = |id: &str, input| harness_core::hooks::pre_tool_use(&call(id, input));
+
+    let easy = serde_json::json!({
+        "subagent_type": "builder", "description": "Fix typo",
+        "prompt": "Fix the typo in the heading.", "run_in_background": true,
+    });
+    let out = answer(hook("toolu_easy", easy.clone()));
+    // The rest of the call is untouched, and no permission is granted with it.
+    let mut expected = easy;
+    expected["model"] = "haiku".into();
+    assert_eq!(out["updatedInput"], expected);
+    assert!(out.get("permissionDecision").is_none());
+
+    let hard = serde_json::json!({
+        "subagent_type": "builder", "description": "Sync",
+        "prompt": "Find the root cause of the intermittent sync failure.",
+    });
+    assert_eq!(
+        answer(hook("toolu_hard", hard.clone()))["updatedInput"]["model"],
+        "opus"
+    );
+    // With the window nearly spent, which the engine tells the hook, it stays put.
+    claude_at(&f, 85.0).await;
+    assert_eq!(hook("toolu_spent", hard), None);
+    // A model the head agent named itself stands.
+    let named = serde_json::json!({
+        "subagent_type": "builder", "model": "opus", "prompt": "Fix the typo in the heading.",
+    });
+    assert_eq!(hook("toolu_named", named), None);
+
+    let mut start = Vec::new();
+    for (task, id) in [("t1", "toolu_easy"), ("t2", "toolu_named"), ("t3", "none")] {
+        f.harness
+            .note_event(&HarnessEvent::SubagentStarted {
+                run_id: "orchestrator-s1".into(),
+                task_id: task.into(),
+                tool_use_id: id.into(),
+                subagent_type: "builder".into(),
+                description: "Fix typo".into(),
+                done_when: vec![],
+            })
+            .await;
+        start.push(spawned_on(&drain(&mut f.events)).remove(0));
+    }
+    assert_eq!(start[0].0.as_deref(), Some("haiku"));
+    assert!(start[0].1.as_deref().unwrap().starts_with("easy"));
+    assert_eq!(start[1].0.as_deref(), Some("opus"));
+    assert_eq!(start[2], (Some("sonnet".into()), None));
 }

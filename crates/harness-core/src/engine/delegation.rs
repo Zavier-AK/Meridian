@@ -238,7 +238,10 @@ impl Harness {
 
     /// Send a worker to its role's fallback when the role's subscription is nearly spent
     /// and the fallback clearly has more room. See [`crate::allowance`].
-    async fn route_by_allowance(&self, worker_id: &str, role_name: String) -> String {
+    ///
+    /// A hard task isn't handed to a local model this way: a small model failing at it
+    /// saves nothing. It stays put, and waits for the window if it has to.
+    async fn route_by_allowance(&self, worker_id: &str, role_name: String, hard: bool) -> String {
         use crate::allowance;
         let (role, fallback, shift_at) = {
             let registry = self.registry.read().await;
@@ -271,7 +274,10 @@ impl Harness {
             }
         };
         let (from, to) = (allowance::meter(&role), allowance::meter(&fallback));
-        if !matches!(from, allowance::Meter::Subscription(_)) || shift_at == 0 {
+        if !matches!(from, allowance::Meter::Subscription(_))
+            || shift_at == 0
+            || (hard && to == allowance::Meter::Local)
+        {
             return role_name;
         }
         let from_used = used(&from).await;
@@ -290,6 +296,41 @@ impl Harness {
             }
             None => role_name,
         }
+    }
+
+    /// Put `role` on the model its task calls for, and remember what was chosen. Returns
+    /// why, when that isn't the role's own model. See [`crate::difficulty`].
+    pub(super) async fn fit_model(
+        &self,
+        worker_id: &str,
+        role: &mut crate::roles::Role,
+        call: &crate::difficulty::Call,
+    ) -> Option<String> {
+        let limits = self.registry.read().await.limits.clone();
+        // Only a step up looks at them, and reading Codex's means reading its files.
+        let windows = if call.difficulty == crate::difficulty::Difficulty::Hard {
+            self.provider_windows(role.provider.as_str())
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let now = time::OffsetDateTime::now_utc().unix_timestamp();
+        let choice = crate::difficulty::choose(role, call, &limits, &windows, now);
+        let reason = choice.model.as_ref().map(|model| {
+            tracing::info!(
+                "{worker_id} runs on {model}: {} ({})",
+                choice.difficulty.as_str(),
+                choice.reason
+            );
+            role.model = Some(model.clone());
+            format!("{}: {}", choice.difficulty.as_str(), choice.reason)
+        });
+        self.choices
+            .write()
+            .await
+            .insert(worker_id.to_string(), choice);
+        reason
     }
 
     /// Run one worker to completion.
@@ -376,10 +417,23 @@ impl Harness {
         may_hold: bool,
     ) -> Result<WorkerRecord> {
         let role_name = self.resolve_role(requested_role).await?;
-        let role_name = self.route_by_allowance(&worker_id, role_name).await;
+        // The night shift (the one caller with a base) works on an open-ended goal round
+        // after round, so its brief says nothing about how hard any one round is.
+        let call = if base.is_none() {
+            let rigor = self.rigors.read().await.get(&worker_id).copied();
+            crate::difficulty::judge(task, context_files.len(), rigor)
+        } else {
+            crate::difficulty::Call {
+                difficulty: Default::default(),
+                reason: String::new(),
+            }
+        };
+        let hard = call.difficulty == crate::difficulty::Difficulty::Hard
+            && self.registry.read().await.limits.match_difficulty;
+        let role_name = self.route_by_allowance(&worker_id, role_name, hard).await;
         self.check_budget().await?;
         // Cloned out of the lock: the worker runs for minutes and must not hold it.
-        let role = self.registry.read().await.get(&role_name)?.clone();
+        let mut role = self.registry.read().await.get(&role_name)?.clone();
 
         let (stop, mut stopped) = tokio::sync::watch::channel(false);
         self.cancels.write().await.insert(worker_id.clone(), stop);
@@ -438,6 +492,9 @@ impl Harness {
             (limits.worker_timeout_mins, limits.stall_secs)
         };
 
+        // Chosen as it starts, not when it was queued: a window can fill while it waits.
+        let model_reason = self.fit_model(&worker_id, &mut role, &call).await;
+
         // Shared-mode workers queue behind each other; say so rather than looking hung.
         if role.isolation == crate::roles::Isolation::Shared {
             self.set_status(&worker_id, WorkerStatus::Blocked).await;
@@ -477,6 +534,7 @@ impl Harness {
             cwd: workspace.cwd.display().to_string(),
             number: 0,
             task: task.to_string(),
+            model_reason,
         })
         .await;
 

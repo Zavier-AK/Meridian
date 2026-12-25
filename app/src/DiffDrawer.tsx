@@ -221,7 +221,11 @@ export default function DiffDrawer({ worker, onClose, onApprove, onReject, onUnd
               {worker.revision ? <span className="badge revision">revision {worker.revision}</span> : null}
             </h2>
             <p className="muted mono">
-              {worker.id} · {worker.provider} · {worker.isolation}
+              {worker.id} · {worker.provider}
+              {worker.model && (
+                <span title={worker.modelReason && `Picked for this task. ${worker.modelReason}`}>/{worker.model}</span>
+              )}{" "}
+              · {worker.isolation}
             </p>
           </div>
           <button className="ghost" onClick={onClose} aria-label="Close">

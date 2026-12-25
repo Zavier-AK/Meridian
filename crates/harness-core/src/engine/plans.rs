@@ -235,6 +235,8 @@ impl Harness {
                             // A step that builds on others starts knowing what they did:
                             // its brief carries their reports and the files they changed.
                             let mut input = step.input.clone();
+                            input.task =
+                                crate::difficulty::with_line(&input.task, input.difficulty);
                             input.task = crate::done::with_points(&input.task, &input.done_when);
                             let handover = self.handover(&plan, &input.depends_on).await;
                             if !handover.is_empty() {

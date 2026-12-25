@@ -126,7 +126,14 @@ commands = []
 #                          when that has clearly more room: a local model, or
 #                          another subscription at least 15 points lower.
 #                          Never to OpenRouter or another per-token API.
-#                          0 never moves work early.
+#                          0 never moves work early. A hard task isn't sent to a
+#                          local model this way.
+#   match_difficulty     — easy tasks run on a lighter model than their role's own
+#                          and hard ones on a stronger one (on by default). A Claude
+#                          role that edits files steps one along haiku, sonnet, opus.
+#                          For any other role, or to choose yourself, set easy_model
+#                          and hard_model on the role; a role with neither keeps its
+#                          own model.
 # ---------------------------------------------------------------------------
 
 [limits]

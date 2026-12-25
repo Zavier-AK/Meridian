@@ -105,6 +105,7 @@ max_parallel_workers = 4   # more than this wait as queued
 worker_timeout_mins  = 90  # a worker running longer is stopped
 # budget_tokens_5h   = 3000000  # optional: refuse new workers past this in any 5 hours
 # hold_at_window_percent = 90   # edit work waits past this much of the 5-hour window; 0 never holds
+# match_difficulty   = true # easy tasks on a lighter model, hard ones on a stronger one
 # stall_secs         = 600  # quiet this long (3x while a tool runs): stopped, one more go
 # retry_after_secs   = 30   # pause before retrying a provider failure
 ```
@@ -128,6 +129,31 @@ least 15 points lower (Codex's comes from its own session files). It never moves
 OpenRouter or another per-token API, since that turns a quota question into a money one,
 and it never moves on a missing or stale figure. The chat says when it happens and why.
 The head agent always stays on Claude.
+
+**The model fits the task.** A role names one model, but not every task needs it. As a
+worker starts, Meridian reads its brief and runs an easy one (a typo, a rename, a README
+edit) on a lighter model and a hard one (a race condition, a rewrite, a root cause to find)
+on a stronger one. The rules are plain and instant, with no model call, and they move work
+only on clear evidence: anything in doubt runs on the role's own model. The head agent can
+settle it with a `Difficulty: easy` or `Difficulty: hard` line in the task, which you can
+edit like the rest of it.
+
+- **Which models.** A Claude role that edits files and names an alias steps one along
+  haiku, sonnet, opus. Reviewers and other readonly roles keep their model, as does a role
+  that pins a full model id. For any other backend, or to choose yourself, set
+  `easy_model` and `hard_model` on the role in `roles.toml`. (A Claude role with its own
+  worktree is usually started as a native subagent, which takes only an alias.)
+- **Never lighter where a mistake is expensive.** Work asked for as `thorough`, or that
+  touches auth, payments, deletions and the like, isn't given a lighter model.
+- **Work that comes back moves up.** An easy task that fails its checks, stalls or is sent
+  back goes to the role's own model. A change still failing on its second automatic fix
+  round goes to the stronger one.
+- **Allowance comes first.** Nothing steps up once a usage window is past
+  `shift_at_window_percent`. A hard task isn't moved to a local model then either: it stays,
+  and waits for the window if it has to.
+
+A worker's review drawer names the model; hover it for the reason when it isn't the role's
+own. Turn it off with `match_difficulty = false`, or in Settings › Limits.
 
 **Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
 90% used, a new worker that edits files on that provider doesn't start. It's **held**

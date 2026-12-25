@@ -115,6 +115,14 @@ pub struct Role {
     #[serde(default)]
     pub fallback_role: Option<String>,
 
+    /// The model for easy tasks and for hard ones. A Claude role that edits files and
+    /// names an alias (`haiku`, `sonnet`, `opus`) steps one down or up without these; any
+    /// other role changes model only where they are set. See [`crate::difficulty`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub easy_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hard_model: Option<String>,
+
     /// Runaway-loop rail for agentic backends.
     #[serde(default)]
     pub max_turns: Option<u32>,
@@ -398,6 +406,14 @@ pub struct Limits {
     /// gateway error, a dropped connection).
     #[serde(default = "default_retry_after_secs")]
     pub retry_after_secs: u64,
+    /// Run easy tasks on a lighter model than the role's own and hard ones on a stronger
+    /// one. See [`crate::difficulty`].
+    #[serde(default = "default_match_difficulty")]
+    pub match_difficulty: bool,
+}
+
+pub fn default_match_difficulty() -> bool {
+    true
 }
 
 fn default_stall_secs() -> u64 {
@@ -434,6 +450,7 @@ impl Default for Limits {
             stall_secs: default_stall_secs(),
             retry_after_secs: default_retry_after_secs(),
             shift_at_window_percent: default_shift_at_window_percent(),
+            match_difficulty: default_match_difficulty(),
         }
     }
 }
@@ -511,6 +528,21 @@ impl RoleRegistry {
                         "role `{name}`: `{model}` is not an OpenRouter model id (vendor/model)"
                     ),
                     Some(_) => {}
+                }
+            }
+            for (field, model) in [
+                ("easy_model", &role.easy_model),
+                ("hard_model", &role.hard_model),
+            ] {
+                let Some(model) = model else { continue };
+                if model.trim().is_empty() {
+                    bail!("role `{name}`: {field} is empty; name a model or leave it out");
+                }
+                if role.provider == Provider::Openrouter && !crate::openrouter::valid_slug(model) {
+                    bail!(
+                        "role `{name}`: {field} `{model}` is not an OpenRouter model id \
+                         (vendor/model)"
+                    );
                 }
             }
             if let Some(fallback) = &role.fallback_role {

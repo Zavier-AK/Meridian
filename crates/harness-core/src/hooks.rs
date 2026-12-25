@@ -20,8 +20,9 @@ use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 
+use crate::difficulty;
 use crate::isolation::{Workspaces, WORKTREE_DIR};
-use crate::roles::{Isolation, RoleRegistry, WorktreeSetup};
+use crate::roles::{Isolation, Limits, Role, RoleRegistry, WorktreeSetup};
 
 #[derive(Debug, Deserialize)]
 struct CreateInput {
@@ -81,25 +82,28 @@ pub async fn run(which: &str, stdin: &str) -> Result<Option<String>> {
 struct PreToolUseInput {
     cwd: PathBuf,
     #[serde(default)]
+    tool_use_id: String,
+    #[serde(default)]
     tool_input: serde_json::Value,
 }
 
-/// Answer `PreToolUse` on the `Agent` tool: under the `Ask` autonomy level, a delegation to
-/// one of the project's own roles must go through `delegate`, where the person approves
-/// it. Built-in subagents (Explore and the like) only read, and are left alone.
+/// Answer `PreToolUse` on the `Agent` tool, for the project's own roles. Built-in
+/// subagents (Explore and the like) only read, and are left alone.
+///
+/// Under the `Ask` autonomy level, a delegation to one must go through `delegate`, where
+/// the person approves it. Otherwise it goes ahead, on the model its task calls for.
 ///
 /// Read from disk on every call rather than fixed at session start, so moving the slider
-/// mid-session applies to native subagents at once. Any doubt — no file, no roles, input
-/// it cannot read — means no decision, and Claude Code's normal flow applies.
+/// or editing the fleet mid-session applies to native subagents at once. Any doubt (no
+/// file, no roles, input it cannot read) means no decision, and Claude Code's normal flow
+/// applies.
 pub fn pre_tool_use(stdin: &str) -> Option<String> {
     let input: PreToolUseInput = serde_json::from_str(stdin).ok()?;
-    if !crate::autonomy::load(&input.cwd).delegation_needs_approval() {
-        return None;
-    }
     let subagent = input.tool_input.get("subagent_type")?.as_str()?;
     let registry = RoleRegistry::load(input.cwd.join("roles.toml")).ok()?;
-    if !crate::native::native_roles(&registry).contains_key(subagent) {
-        return None;
+    let role = crate::native::native_roles(&registry).remove(subagent)?;
+    if !crate::autonomy::load(&input.cwd).delegation_needs_approval() {
+        return fit_model(&input, &role, &registry.limits);
     }
     Some(
         serde_json::json!({
@@ -111,6 +115,45 @@ pub fn pre_tool_use(stdin: &str) -> Option<String> {
                      `{subagent}` with the harness `delegate` tool instead, so they can approve \
                      it; it will return at once as awaiting approval."
                 ),
+            }
+        })
+        .to_string(),
+    )
+}
+
+/// Set the subagent's model from how hard its prompt is (see [`crate::difficulty`]) by
+/// adding `model` to the call, and leave the engine a note of it. No permission decision
+/// goes with it, so the call is allowed or not exactly as it would have been.
+fn fit_model(input: &PreToolUseInput, role: &Role, limits: &Limits) -> Option<String> {
+    let prompt = input.tool_input.get("prompt")?.as_str()?;
+    let mut choice = difficulty::choose(
+        role,
+        &difficulty::judge(prompt, 0, None),
+        limits,
+        &difficulty::load_windows(&input.cwd),
+        time::OffsetDateTime::now_utc().unix_timestamp(),
+    );
+    // A model the head agent named itself stands. The parameter takes only an alias, so a
+    // full id in `easy_model` can't be used here.
+    let named = input.tool_input.get("model").and_then(|m| m.as_str());
+    if let Some(named) = named {
+        choice.model = (role.model.as_deref() != Some(named)).then(|| named.to_string());
+        choice.reason = "the head agent named it".into();
+    } else if !choice.model.as_deref().is_none_or(difficulty::is_alias) {
+        choice.model = None;
+    }
+    difficulty::leave_choice(&input.cwd, &input.tool_use_id, &choice);
+    let model = choice.model.filter(|_| named.is_none())?;
+    // It replaces the whole input, so everything else goes back as it came.
+    let mut updated = input.tool_input.clone();
+    updated
+        .as_object_mut()?
+        .insert("model".into(), model.into());
+    Some(
+        serde_json::json!({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "updatedInput": updated,
             }
         })
         .to_string(),

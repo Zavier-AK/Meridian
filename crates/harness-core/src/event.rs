@@ -148,6 +148,10 @@ pub enum HarnessEvent {
         /// What it was asked to do.
         #[serde(default)]
         task: String,
+        /// Why it runs on another model than its role's own, when it does. See
+        /// [`crate::difficulty`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_reason: Option<String>,
     },
     WorkerStatusChanged {
         worker_id: String,
@@ -179,6 +183,12 @@ pub enum HarnessEvent {
         /// Who sent it back: the person, the head agent, or Meridian's own checks.
         #[serde(default)]
         by: RevisedBy,
+        /// The model this pass runs on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        /// Why that isn't the role's own model, when it isn't.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model_reason: Option<String>,
     },
     /// A worker's branch was pushed and a pull request opened (or started in the browser).
     PullRequestOpened {

@@ -157,6 +157,14 @@ describe("reduceWorkers", () => {
     expect(next["w-1"]).toMatchObject({ status: "running", role: "builder", number: 3, task: "Fix it" });
   });
 
+  it("shows the model a worker runs on, and the one a later pass moves to", () => {
+    let table = reduceWorkers({}, { ...spawned, model: "haiku", model_reason: "easy: a small edit" } as HarnessEvent);
+    expect(table["w-1"]).toMatchObject({ model: "haiku", modelReason: "easy: a small edit" });
+    table = reduceWorkers(table, ev("worker_revising", { worker_id: "w-1", revision: 1, feedback: "x", by: "checks", model: "sonnet" }));
+    expect(table["w-1"].model).toBe("sonnet");
+    expect(table["w-1"].modelReason).toBeUndefined();
+  });
+
   it("keeps an approved delegation's task when it spawns without one", () => {
     let table = reduceWorkers({}, ev("delegation_requested", { worker_id: "w-1", role: "builder", task: "Original" }));
     table = reduceWorkers(table, { ...spawned, task: undefined });

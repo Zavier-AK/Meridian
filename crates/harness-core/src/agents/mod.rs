@@ -131,6 +131,8 @@ mod tests {
                 base_url: None,
                 provider_opts: Default::default(),
                 fallback_role: None,
+                easy_model: None,
+                hard_model: None,
                 max_turns: None,
             },
             task: "Do the thing.".into(),

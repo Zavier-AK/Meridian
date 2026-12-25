@@ -14,6 +14,7 @@ type Checks = {
   budget_tokens_5h: number | null;
   hold_at_window_percent: number;
   shift_at_window_percent: number;
+  match_difficulty: boolean;
 };
 
 type View = { checks: Checks; roles: string[] };
@@ -205,6 +206,14 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             step={5}
             value={draft.shift_at_window_percent ?? 80}
             onChange={(event) => update({ shift_at_window_percent: Math.min(100, Math.max(0, Math.round(Number(event.target.value) || 0))) })}
+          />
+        </label>
+        <label title="Easy tasks run on a lighter model than their role's own, and hard ones on a stronger one while there is allowance. Work that fails its checks moves up. Off, every task runs on its role's model.">
+          Match the model to the task
+          <input
+            type="checkbox"
+            checked={draft.match_difficulty ?? true}
+            onChange={(event) => update({ match_difficulty: event.target.checked })}
           />
         </label>
       </div>

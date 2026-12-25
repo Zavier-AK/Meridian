@@ -12,6 +12,7 @@ use crate::detection::RoleModelPatch;
 use crate::roles::RoleRegistry;
 
 pub fn apply_role_patches(source: &str, patches: &[RoleModelPatch]) -> Result<String> {
+    let before = RoleRegistry::from_toml(source).ok();
     let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
     let had_trailing_newline = source.ends_with('\n');
 
@@ -61,6 +62,18 @@ pub fn apply_role_patches(source: &str, patches: &[RoleModelPatch]) -> Result<St
                 "provider_opts",
                 &format!("{{ {rendered} }}"),
             )?;
+        }
+
+        // The easy and hard models belong to the backend they were named for.
+        let moved = before
+            .as_ref()
+            .and_then(|registry| registry.roles.get(&patch.role_name))
+            .is_some_and(|role| patch.changes_backend(role));
+        if moved {
+            for key in ["easy_model", "hard_model"] {
+                let end = table_end(&lines, start);
+                remove_field(&mut lines, start, end, key);
+            }
         }
     }
 
@@ -192,6 +205,8 @@ pub struct ChecksPatch {
     pub hold_at_window_percent: u8,
     #[serde(default = "crate::roles::default_shift_at_window_percent")]
     pub shift_at_window_percent: u8,
+    #[serde(default = "crate::roles::default_match_difficulty")]
+    pub match_difficulty: bool,
 }
 
 impl ChecksPatch {
@@ -209,6 +224,7 @@ impl ChecksPatch {
             budget_tokens_5h: registry.limits.budget_tokens_5h,
             hold_at_window_percent: registry.limits.hold_at_window_percent,
             shift_at_window_percent: registry.limits.shift_at_window_percent,
+            match_difficulty: registry.limits.match_difficulty,
         }
     }
 }
@@ -330,6 +346,12 @@ pub fn apply_checks_patch(source: &str, patch: &ChecksPatch) -> Result<String> {
             "shift_at_window_percent",
             &patch.shift_at_window_percent.to_string(),
         )?;
+    }
+    let end = table_end(&lines, start);
+    if patch.match_difficulty {
+        remove_field(&mut lines, start, end, "match_difficulty");
+    } else {
+        set_raw_field(&mut lines, start, end, "match_difficulty", "false")?;
     }
 
     let patched = finish(&lines, source, had_trailing_newline);
@@ -571,6 +593,8 @@ provider = "codex"
 model = "qwen"
 isolation = "worktree"
 provider_opts = { model_provider = "lmstudio" }
+easy_model = "qwen-small"
+hard_model = "qwen-big"
 "#;
         let patched = apply_role_patches(
             source,
@@ -586,6 +610,8 @@ provider_opts = { model_provider = "lmstudio" }
 
         // A leftover `model_provider` would send the Claude CLI a flag it cannot use.
         assert!(!patched.contains("provider_opts"), "got: {patched}");
+        // Nor would the old backend's easy and hard models mean anything to it.
+        assert!(!patched.contains("qwen-"), "got: {patched}");
         assert!(patched.contains("provider = \"claude\""));
         assert!(patched.contains("model = \"sonnet\""));
     }
@@ -682,6 +708,7 @@ provider_opts = { model_provider = "lmstudio" }
             budget_tokens_5h: Some(2_000_000),
             hold_at_window_percent: 0,
             shift_at_window_percent: 50,
+            match_difficulty: false,
         };
         let patched = apply_checks_patch(source, &patch).unwrap();
         assert!(patched.contains("# my fleet"), "{patched}");
@@ -696,6 +723,7 @@ provider_opts = { model_provider = "lmstudio" }
         assert_eq!(registry.limits.budget_tokens_5h, Some(2_000_000));
         assert_eq!(registry.limits.hold_at_window_percent, 0);
         assert_eq!(registry.limits.shift_at_window_percent, 50);
+        assert!(!registry.limits.match_difficulty);
         assert!(!patched.contains("old one"));
         // Back to the default leaves the line out again.
         let reset = apply_checks_patch(

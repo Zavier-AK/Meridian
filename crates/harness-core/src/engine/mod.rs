@@ -126,6 +126,9 @@ pub struct Harness {
     recoveries: RwLock<HashMap<String, u32>>,
     /// The checking level asked for each worker, when one was. See [`crate::rigor`].
     rigors: RwLock<HashMap<String, crate::rigor::Rigor>>,
+    /// How hard each worker's task was taken to be, and the model that gave it. See
+    /// [`crate::difficulty`].
+    choices: RwLock<HashMap<String, crate::difficulty::Choice>>,
     /// Pull requests opened from workers' branches.
     pull_requests: RwLock<HashMap<String, crate::publish::PullRequest>>,
     /// The other projects, when this is the home folder's engine: the one head agent
@@ -236,6 +239,7 @@ impl Harness {
             auto_fixes: RwLock::new(HashMap::new()),
             recoveries: RwLock::new(HashMap::new()),
             rigors: RwLock::new(HashMap::new()),
+            choices: RwLock::new(HashMap::new()),
             pull_requests: RwLock::new(HashMap::new()),
             directory: RwLock::new(None),
             head_context: RwLock::new(None),
@@ -651,6 +655,7 @@ mod tests {
             cwd: String::new(),
             number: 1,
             task: "Add export".into(),
+            model_reason: None,
         }
     }
 

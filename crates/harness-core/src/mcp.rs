@@ -50,12 +50,18 @@ pub struct DelegateParams {
     /// Leave it out for reviews, investigations and trivial edits.
     #[serde(default)]
     pub done_when: Vec<String>,
+    /// `easy` for a small, fully specified change in one place (runs on a lighter model),
+    /// `hard` for work that needs design or real digging (a stronger one). Leave it out
+    /// for the rest, or when unsure: Meridian then judges by the wording.
+    #[serde(default)]
+    pub difficulty: Option<crate::difficulty::Difficulty>,
 }
 
 impl DelegateParams {
     /// The worker's brief: the task, with what was agreed "done" means.
     fn brief(&self) -> String {
-        crate::done::with_points(&self.task, &self.done_when)
+        let task = crate::difficulty::with_line(&self.task, self.difficulty);
+        crate::done::with_points(&task, &self.done_when)
     }
 }
 
