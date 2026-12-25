@@ -1,4 +1,4 @@
-//! The Antigravity backend against a stand-in `agy` that behaves as Google documents.
+//! The Antigravity backend against a stand-in `agy` that behaves as Google's does (1.6.4).
 //!
 //! One test, because it sets the process's `PATH` and `HOME`.
 #![cfg(unix)]
@@ -10,6 +10,8 @@ use std::path::Path;
 
 const AGY: &str = r#"#!/bin/sh
 case "$1" in
+login) [ -f "$HOME/signed-out" ] || exit 0
+  echo "Error: not signed in; run 'agy login' to sign in" >&2; exit 1;;
 models) echo "gemini-4-argon   Gemini 4 Argon"; echo "claude-opus-5-5  Claude"; exit 0;;
 usage) echo '{"command":{"name":"usage","data":{"groups":[
   {"name":"Gemini Models","buckets":[
@@ -18,7 +20,6 @@ usage) echo '{"command":{"name":"usage","data":{"groups":[
   {"name":"Claude and GPT models","buckets":[{"id":"3p-weekly","window":"weekly","remaining_fraction":1}]}]}}}'
   exit 0;;
 esac
-if [ -f "$HOME/signed-out" ]; then echo "authentication required" >&2; exit 1; fi
 [ -n "$GEMINI_API_KEY" ] && { echo "would bill the API key" >&2; exit 1; }
 for last; do :; done
 echo "$last" > written.txt
@@ -88,9 +89,11 @@ async fn a_gemini_worker_runs_through_the_cli_and_its_limits_are_read() {
 
     // Not signed in: the card has to say what to do about it.
     std::fs::write(home.join("signed-out"), "").unwrap();
-    let outcome = run_worker(&spec(&project), &sink).await.unwrap();
-    assert!(outcome.is_error);
-    assert!(outcome.text.contains("agy login"), "{}", outcome.text);
+    let refused = run_worker(&spec(&project), &sink)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("agy login"), "{refused}");
     std::fs::remove_file(home.join("signed-out")).unwrap();
 
     // A repository with hooks of its own is refused, before anything starts.

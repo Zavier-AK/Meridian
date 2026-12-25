@@ -126,19 +126,15 @@ fn settings(isolation: Isolation, git_dir: Option<&Path>, mut permissions: Value
     })
 }
 
-/// A prompt as `-p`'s value. One starting with `/` would be taken for a slash command.
-fn prompt_argument(prompt: &str) -> String {
-    if prompt.trim_start().starts_with('/') {
-        format!("Task: {prompt}")
-    } else {
-        super::positional(prompt)
-    }
-}
-
 fn build_args(role: &Role, settings: &Value, prompt: &str) -> Vec<String> {
     let mut args: Vec<String> = [
         "--output-format",
         "stream-json",
+        // Its own process: work handed to the CLI's shared server would carry on after the
+        // person stops the worker, which kills only what was started here.
+        "--no-server",
+        // A task that begins with `/` is a task, not a command.
+        "--disable-slash-commands",
         "--sandbox",
         // Not `auto`, the CLI's default: it may write into other repositories unasked.
         "--mode",
@@ -157,7 +153,7 @@ fn build_args(role: &Role, settings: &Value, prompt: &str) -> Vec<String> {
         args.push(effort.clone());
     }
     args.push("-p".into());
-    args.push(prompt_argument(prompt));
+    args.push(super::positional(prompt));
     args
 }
 
@@ -336,6 +332,10 @@ pub async fn run(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcome> {
         );
     }
 
+    if signed_out().await {
+        bail!("Antigravity isn't signed in — run `agy login` in Terminal, then try again");
+    }
+
     let settings = settings(
         spec.role.isolation,
         shared_git_dir(&spec.cwd).as_deref(),
@@ -354,7 +354,7 @@ pub async fn run(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcome> {
         .spawn()
         .context("spawning `agy` — is the Antigravity CLI installed and on PATH?")?;
 
-    // Its last words matter: "authentication required" is said here, not on stdout.
+    // Its last words matter: a bad option is explained here, not on stdout.
     let stderr = child.stderr.take().context("agy child has no stderr")?;
     let run_id = spec.run_id.clone();
     let complaints = tokio::spawn(async move {
@@ -423,15 +423,29 @@ pub async fn run(spec: &WorkerSpec, sink: &EventSink) -> Result<RunOutcome> {
             } else {
                 format!("agy: {said}")
             };
-            if last_message.to_lowercase().contains("authentication") {
-                last_message.push_str(" — run `agy login` in Terminal, then try again");
-            }
         }
         outcome.is_error = true;
     }
 
     outcome.text = last_message;
     Ok(outcome)
+}
+
+/// Whether the CLI says nobody is signed in. Asked before a run, since a signed-out run
+/// opens a browser and waits a minute for it. Any other answer lets the run go ahead.
+async fn signed_out() -> bool {
+    let mut cmd = Command::new(BINARY);
+    cmd.args(["login", "--status"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    scrub(&mut cmd);
+    match tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await {
+        Ok(Ok(output)) => {
+            !output.status.success()
+                && String::from_utf8_lossy(&output.stderr).contains("not signed in")
+        }
+        _ => false,
+    }
 }
 
 /// The Gemini models this account can use, as `agy models` lists them. Empty when it
@@ -514,9 +528,10 @@ mod tests {
         assert!(settings["permissions"].get("deny").is_none());
         let model = args.iter().position(|a| a == "--model").unwrap();
         assert_eq!(args[model + 1], "gemini-4-argon-high");
-        // The prompt is `-p`'s value and can't be read as a flag or a slash command.
+        assert!(args.contains(&"--no-server".to_string()));
+        assert!(args.contains(&"--disable-slash-commands".to_string()));
+        // The prompt is `-p`'s value and can't be read as a flag.
         assert_eq!(args[args.len() - 2..], ["-p", "\n- do this"]);
-        assert_eq!(prompt_argument("/usage is slow"), "Task: /usage is slow");
     }
 
     #[test]
