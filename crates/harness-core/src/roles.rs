@@ -14,6 +14,8 @@ pub enum Provider {
     /// The `codex` CLI. Also the way local models get a real agent loop, via
     /// `model_provider = "ollama" | "lmstudio"`.
     Codex,
+    /// Google's Antigravity CLI, `agy`: Gemini on a Google AI Pro or Ultra plan.
+    Antigravity,
     /// Raw OpenAI-compatible chat completions. No agent loop, no tools, near-zero latency.
     OpenaiCompat,
     /// The `claude` CLI pointed at OpenRouter: any model it serves, with Claude Code's
@@ -28,6 +30,7 @@ impl Provider {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::OpenaiCompat => "openai_compat",
             Self::Openrouter => "openrouter",
             Self::Mock => "mock",
@@ -107,7 +110,8 @@ pub struct Role {
     pub base_url: Option<String>,
 
     /// Extra `-c key=value` config overrides for the Codex CLI. This is how a local
-    /// model is given an agent loop: `model_provider = "ollama"`.
+    /// model is given an agent loop: `model_provider = "ollama"`. An `antigravity` role
+    /// takes `effort` and `allow_repo_hooks` here.
     #[serde(default)]
     pub provider_opts: BTreeMap<String, String>,
 
@@ -512,6 +516,17 @@ impl RoleRegistry {
                     ),
                     Some(_) => {}
                 }
+            }
+            if role.provider == Provider::Antigravity
+                && !role
+                    .model
+                    .as_deref()
+                    .is_some_and(crate::agents::antigravity::is_gemini)
+            {
+                bail!(
+                    "role `{name}` uses antigravity, which here runs Gemini models only; set \
+                     model to a gemini-… id that `agy models` lists"
+                );
             }
             if let Some(fallback) = &role.fallback_role {
                 if !self.roles.contains_key(fallback) {

@@ -236,7 +236,7 @@ pub struct RoleModelParams {
     /// The model, e.g. "opus", "sonnet", "haiku", a local model's name, or an OpenRouter
     /// id such as "qwen/qwen3-coder".
     pub model: String,
-    /// The backend: "claude", "codex", "openai_compat" or "openrouter". Leave out to keep it.
+    /// The backend: "claude", "codex", "antigravity" (Gemini), "openai_compat" or "openrouter". Leave out to keep it.
     #[serde(default)]
     pub provider: Option<String>,
 }

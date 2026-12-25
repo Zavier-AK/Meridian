@@ -1,5 +1,8 @@
 import type { UsageRow } from "./types";
 
+/** Providers paid for by a plan, not per token and not on this machine. */
+const SUBSCRIPTIONS = ["claude", "codex", "antigravity"];
+
 type Props = { usage: UsageRow[]; rateLimited: boolean; onOpenLimits: () => void };
 
 /**
@@ -9,10 +12,10 @@ type Props = { usage: UsageRow[]; rateLimited: boolean; onOpenLimits: () => void
  * OpenRouter is the exception, billed per token, so it is counted apart.
  */
 export default function BudgetMeter({ usage, rateLimited, onOpenLimits }: Props) {
-  const subscription = usage.filter((row) => row.provider === "claude" || row.provider === "codex");
+  const subscription = usage.filter((row) => SUBSCRIPTIONS.includes(row.provider));
   const openrouter = usage.filter((row) => row.provider === "openrouter");
   const local = usage.filter(
-    (row) => row.provider !== "claude" && row.provider !== "codex" && row.provider !== "openrouter",
+    (row) => !SUBSCRIPTIONS.includes(row.provider) && row.provider !== "openrouter",
   );
   const openrouterTokens = openrouter.reduce(
     (sum, row) =>

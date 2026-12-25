@@ -12,6 +12,7 @@ type Props = {
 const LABEL: Record<string, string> = {
   claude: "Claude",
   codex: "Codex",
+  antigravity: "Gemini",
 };
 
 const ROLE_LABEL: Record<string, string> = {
@@ -25,7 +26,7 @@ const ROLE_LABEL: Record<string, string> = {
  *
  * Two different kinds of number live here and they are kept visibly apart. What the
  * vendor reports as remaining is a real limit — Claude sends it on its stream with every
- * turn, Codex writes it into its session files. What this harness has spent is a real
+ * turn, Codex writes it into its session files, Gemini's CLI is asked. What this harness has spent is a real
  * measurement too, but says nothing about how much room is left. Before a provider has
  * reported anything, its limit shows as unknown rather than as zero.
  */

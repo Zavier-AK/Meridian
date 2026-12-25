@@ -1,6 +1,6 @@
 //! What is left of a subscription, and how much of that is actually knowable.
 //!
-//! The two vendors differ sharply here, and pretending otherwise would produce a
+//! The vendors differ sharply here, and pretending otherwise would produce a
 //! confident-looking number that is wrong:
 //!
 //! * **Codex** writes real, server-reported rate limits into its session rollout files:
@@ -16,6 +16,9 @@
 //!   (An earlier version of this module said Claude exposed nothing readable. That was
 //!   wrong: `/usage` is interactive-only and statusLine never runs under `-p`, but the
 //!   stream itself carries the figures.)
+//!
+//! * **Antigravity** (Gemini on a Google AI plan) answers when asked: `agy usage --json`
+//!   costs no quota. It is a process and a network call, so an answer is kept a minute.
 //!
 //! The three states are borrowed from Codex's own `/status`, which classifies its data as
 //! available, stale or missing. A meter that says "unknown" is more useful than one that
@@ -280,9 +283,86 @@ fn parse_timestamp(value: &serde_json::Value) -> Option<i64> {
         .map(|parsed| parsed.unix_timestamp())
 }
 
-/// Every provider's quota, for the panel.
-pub fn all_quotas(claude: Option<(i64, Vec<QuotaWindow>)>) -> Vec<ProviderQuota> {
-    vec![claude_quota(claude), codex_quota()]
+/// How long an answer from `agy usage` is reused.
+const ANTIGRAVITY_REUSE_SECS: i64 = 60;
+
+/// Gemini's quota on a Google AI plan, asked of the Antigravity CLI.
+pub async fn antigravity_quota() -> ProviderQuota {
+    // Held while asking, so callers at the same moment share one answer.
+    static LATEST: tokio::sync::Mutex<Option<(i64, ProviderQuota)>> =
+        tokio::sync::Mutex::const_new(None);
+    let mut latest = LATEST.lock().await;
+    if let Some((asked, quota)) = latest.as_ref() {
+        if now() - asked < ANTIGRAVITY_REUSE_SECS {
+            return quota.clone();
+        }
+    }
+    let quota = if !crate::availability::binary_on_path(crate::agents::antigravity::BINARY) {
+        ProviderQuota::missing("antigravity", "The Antigravity CLI is not installed")
+    } else {
+        crate::agents::antigravity::output(&["usage", "--json"])
+            .await
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .map(|report| antigravity_windows(&report))
+            .filter(|windows| !windows.is_empty())
+            .map(|windows| ProviderQuota {
+                provider: "antigravity".into(),
+                state: QuotaState::Available,
+                observed_at: Some(now()),
+                windows,
+                note: None,
+            })
+            .unwrap_or_else(|| {
+                ProviderQuota::missing(
+                    "antigravity",
+                    "The Antigravity CLI gave no figure — run `agy login` if you haven't",
+                )
+            })
+    };
+    *latest = Some((now(), quota.clone()));
+    quota
+}
+
+/// The Gemini windows in `agy usage --json`. Other vendors' models have a limit of their
+/// own there, which no role here draws on. A bucket with no figure is left out: unknown.
+fn antigravity_windows(report: &serde_json::Value) -> Vec<QuotaWindow> {
+    let list = |value: &serde_json::Value, key: &str| {
+        value
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let data = report.pointer("/command/data").unwrap_or(report);
+    let mut windows: Vec<QuotaWindow> = list(data, "groups")
+        .iter()
+        .flat_map(|group| list(group, "buckets"))
+        .filter(|bucket| {
+            bucket
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|id| id.starts_with("gemini"))
+        })
+        .filter_map(|bucket| {
+            let left = bucket.get("remaining_fraction")?.as_f64()?;
+            Some(QuotaWindow {
+                label: bucket.get("window")?.as_str()?.to_string(),
+                used_percent: ((1.0 - left) * 100.0).clamp(0.0, 100.0),
+                resets_at: bucket.get("reset_time").and_then(parse_timestamp),
+            })
+        })
+        .collect();
+    windows.sort_by_key(|w| w.label != "5h"); // the short window first, as elsewhere
+    windows
+}
+
+/// Every provider's quota, for the panel. Gemini's is left out until its CLI is there.
+pub async fn all_quotas(claude: Option<(i64, Vec<QuotaWindow>)>) -> Vec<ProviderQuota> {
+    let mut quotas = vec![claude_quota(claude), codex_quota()];
+    if crate::availability::binary_on_path(crate::agents::antigravity::BINARY) {
+        quotas.push(antigravity_quota().await);
+    }
+    quotas
 }
 
 /// Whether edit work should wait for the five-hour window to reset, and until when.

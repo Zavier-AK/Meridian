@@ -799,6 +799,7 @@ impl Harness {
             let name = match provider {
                 "claude" => "Claude",
                 "codex" => "Codex",
+                "antigravity" => "Gemini",
                 other => other,
             };
             let reason = format!(
@@ -848,6 +849,7 @@ impl Harness {
                 .await
                 .ok()
                 .map(|quota| quota.windows),
+            "antigravity" => Some(crate::quota::antigravity_quota().await.windows),
             _ => None,
         }
     }

@@ -95,7 +95,8 @@ pub async fn detect_backends() -> Vec<DetectedBackend> {
         "not detected — `npm i -g @openai/codex`, then `codex login`",
     );
 
-    let (lm_studio, ollama) = tokio::join!(
+    let (antigravity, lm_studio, ollama) = tokio::join!(
+        detect_antigravity(),
         detect_openai_backend("lmstudio", "LM Studio", LM_STUDIO_URL),
         detect_openai_backend("ollama", "Ollama", OLLAMA_URL),
     );
@@ -105,7 +106,37 @@ pub async fn detect_backends() -> Vec<DetectedBackend> {
         &crate::openrouter::models(),
     );
 
-    vec![claude, codex, lm_studio, ollama, openrouter]
+    vec![claude, codex, antigravity, lm_studio, ollama, openrouter]
+}
+
+/// Gemini on a Google AI plan. Which models it may use depends on the account, so the CLI
+/// is asked; a list it won't give means it isn't signed in, or is offline.
+async fn detect_antigravity() -> DetectedBackend {
+    let mut backend = cli_backend(
+        "antigravity",
+        "Gemini (Antigravity)",
+        crate::agents::antigravity::BINARY,
+        &[],
+        "Antigravity CLI found on PATH — Google may train on sessions unless you turn that \
+         off in its /config",
+        "not detected — for Gemini on a Google AI plan, install the Antigravity CLI, then \
+         `agy login`",
+    );
+    if backend.available {
+        backend.models = crate::agents::antigravity::models()
+            .await
+            .into_iter()
+            .map(|id| DetectedModel {
+                id,
+                capability: "chat".into(),
+            })
+            .collect();
+        if backend.models.is_empty() {
+            backend.message =
+                "Antigravity CLI found, but it lists no Gemini models — run `agy login`".into();
+        }
+    }
+    backend
 }
 
 /// OpenRouter as a backend: ready once there is a key, offering the models the person
@@ -293,16 +324,21 @@ fn configurable_roles(
                 }
 
                 // Everything else needs tools and a working directory, which means one
-                // of the two agent CLIs. Codex is also how a local model gets a real
+                // of the agent CLIs. Codex is also how a local model gets a real
                 // agent loop, so local models appear here too — via Codex, not raw HTTP.
                 _ => {
                     let mut options =
                         backend_options(backends, "claude", Provider::Claude.as_str());
                     options.extend(codex_options(backends));
+                    options.extend(backend_options(
+                        backends,
+                        "antigravity",
+                        Provider::Antigravity.as_str(),
+                    ));
                     options.extend(openrouter_agent_options(backends));
                     let reason = options.is_empty().then(|| {
-                        "Neither the Claude nor the Codex CLI is available, so this role \
-                         cannot be reassigned"
+                        "None of the Claude, Codex and Antigravity CLIs is available, so this \
+                         role cannot be reassigned"
                             .into()
                     });
                     (options, reason)
@@ -469,6 +505,7 @@ fn parse_provider(name: &str) -> anyhow::Result<Provider> {
     match name {
         "claude" => Ok(Provider::Claude),
         "codex" => Ok(Provider::Codex),
+        "antigravity" => Ok(Provider::Antigravity),
         "openai_compat" => Ok(Provider::OpenaiCompat),
         "openrouter" => Ok(Provider::Openrouter),
         "mock" => Ok(Provider::Mock),
@@ -550,6 +587,17 @@ mod tests {
                 models: Vec::new(),
             },
             DetectedBackend {
+                id: "antigravity".into(),
+                label: "Gemini (Antigravity)".into(),
+                available: true,
+                message: String::new(),
+                base_url: None,
+                models: vec![DetectedModel {
+                    id: "gemini-4-argon".into(),
+                    capability: "chat".into(),
+                }],
+            },
+            DetectedBackend {
                 id: "lmstudio".into(),
                 label: "LM Studio".into(),
                 available: true,
@@ -598,6 +646,13 @@ mod tests {
                 .map(String::as_str),
             Some("lmstudio"),
             "a local model under Codex needs the provider id that gives it a tool loop"
+        );
+
+        assert!(
+            builder
+                .iter()
+                .any(|o| o.provider == "antigravity" && o.model == "gemini-4-argon"),
+            "and Gemini, once its CLI is signed in: {builder:?}"
         );
 
         // Symmetrically, a Codex-backed role can move onto Claude.

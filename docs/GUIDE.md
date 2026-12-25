@@ -124,12 +124,12 @@ go ends. A worker you stopped, one that hit the time limit, or one with no branc
 role's subscription has used 80% of its five-hour window (`shift_at_window_percent`, also
 in Settings › Limits) goes to the role's `fallback_role` instead, if that has clearly more
 room: a local model, which has no window, or the other subscription when its figure is at
-least 15 points lower (Codex's comes from its own session files). It never moves work to
+least 15 points lower (Codex's comes from its own session files, Gemini's from its CLI). It never moves work to
 OpenRouter or another per-token API, since that turns a quota question into a money one,
 and it never moves on a missing or stale figure. The chat says when it happens and why.
 The head agent always stays on Claude.
 
-**Heavy work waits for the usage window.** When Claude's (or Codex's) five-hour window is
+**Heavy work waits for the usage window.** When Claude's (or Codex's, or Gemini's) five-hour window is
 90% used, a new worker that edits files on that provider doesn't start. It's **held**
 until the window resets, then starts by itself. Reviews and tests aren't held, since the
 merge gate waits on them, and neither is the head agent, so you can still talk to it.
@@ -416,7 +416,7 @@ spots, so when the first reviewer comes from the same vendor as the model that w
 change (Claude reviewing Claude), another vendor's readonly reviewer looks instead, as
 long as it can run. The default fleet's `reviewer` role is Codex, so this switches on by
 itself the day the `codex` CLI is installed and signed in; until then the configured
-reviewer stands. A thorough change with no reviewer at all gets one this way too. Local
+reviewer stands. A readonly [Gemini](#gemini-on-a-google-ai-plan) role counts the same way. A thorough change with no reviewer at all gets one this way too. Local
 models are never swapped in or out: a local first pass is a choice you made. The card
 says who reviewed and why. Turn it off with `[verify] cross_review = false` (also in
 Settings › Checks). For a backend whose vendor the config can't tell (an
@@ -1057,6 +1057,10 @@ visibly apart because conflating them would be worse than showing nothing:
   stream itself carries the same figures. It was found by capturing a real run rather
   than reading the docs.
 
+- **Gemini reports real limits when asked.** `agy usage --json` gives what's left of both
+  windows without spending any. Meridian asks at most once a minute, and shows the section
+  only when the CLI is installed.
+
 Quota states are `available`, `stale` and `missing`, borrowed from Codex's own `/status`.
 A meter that says unknown is more useful than one that says 0%.
 
@@ -1324,6 +1328,47 @@ cargo run -p harness-cli -- roles
 `wire_api` is worth a try both ways — `"chat"` for `/v1/chat/completions`, `"responses"`
 for `/v1/responses`. Which one a given server speaks varies, and the 2026 Codex docs
 default to `responses` while most Ollama-compatible endpoints still want `chat`.
+
+## Gemini on a Google AI plan
+
+A Google AI Pro or Ultra plan can run workers and reviewers, through Google's Antigravity
+CLI (`agy`). It's the plan's own usage: nothing is billed per token. (Google's older Gemini
+CLI no longer accepts these plans.) The head agent stays on Claude.
+
+**Set it up.**
+1. Install the CLI from [antigravity.google](https://antigravity.google/download), then run
+   `agy login`.
+2. **Decide about your data.** Google may use Antigravity sessions, which include your code,
+   for training and human review. To opt out, run `agy`, open `/config` and turn telemetry
+   off, before you use it on private code.
+3. In **Settings › Build**, pick a Gemini model for a role. A readonly role on Gemini also
+   reviews what Claude writes (see [Verification](#verification-before-merge)).
+
+**What a Gemini worker can do.** It edits its own checkout and runs commands in
+Antigravity's sandbox, which has no network, so a task that must download packages needs
+them installed by `[worktree] setup` first. A readonly role is denied file writes. Paid
+credits stay off even if you turned them on in Antigravity. These settings last for the
+run; your own Antigravity settings aren't changed, and rules you set there still apply.
+
+**Repositories with their own hooks are refused.** Antigravity can run commands named in a
+repository's `.agents` folder (`hooks.json`, `mcp_config.json`, `plugins.json`, `plugins/`)
+without asking, so Meridian won't start Gemini where one exists. For a repository you
+trust, allow it on the role:
+
+```toml
+[roles.gemini_builder]
+provider      = "antigravity"
+model         = "gemini-4-argon"      # an id from `agy models`
+isolation     = "worktree"
+provider_opts = { effort = "high", allow_repo_hooks = "true" }   # both optional
+```
+
+Only `gemini-…` models are accepted. Antigravity serves other vendors' models too, but on
+a separate limit, which would make the usage figure wrong.
+
+**Google's terms.** They allow another tool to run the unmodified CLI under your own
+sign-in, and forbid using its credentials anywhere else. Meridian starts the CLI and reads
+its output; it never sees your sign-in.
 
 ## OpenRouter
 

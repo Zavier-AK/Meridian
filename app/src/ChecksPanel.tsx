@@ -140,7 +140,7 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             onChange={(event) => update({ fix_rounds: Math.min(5, Math.max(0, Number(event.target.value) || 0)) })}
           />
         </label>
-        <label title="When the reviewer comes from the same vendor as the model that wrote the change, another vendor's reviewer looks instead, if one can run (Codex installed, say). A thorough change with no reviewer gets one too.">
+        <label title="When the reviewer comes from the same vendor as the model that wrote the change, another vendor's reviewer looks instead, if one can run (Codex or Gemini set up, say). A thorough change with no reviewer gets one too.">
           Other vendor reviews
           <input
             type="checkbox"
@@ -185,7 +185,7 @@ export default function ChecksPanel({ projectRoot }: { projectRoot: string }) {
             }}
           />
         </label>
-        <label title="Workers that edit files on Claude or Codex wait for the five-hour window to reset once it is this full. Reviews and tests still run. 0 never holds.">
+        <label title="Workers that edit files on Claude, Codex or Gemini wait for the five-hour window to reset once it is this full. Reviews and tests still run. 0 never holds.">
           Hold edits past % of 5h window
           <input
             type="number"
